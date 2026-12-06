@@ -14,6 +14,7 @@ import { assertEffort, effortHelp, type EffortEndpoint } from '../helpers/effort
 const STATUS_COLOR: Record<string, (s: string) => string> = {
   running: pc.green,
   idle: pc.cyan,
+  busy: pc.yellow,
   needs_input: pc.yellow,
   sleeping: pc.gray,
   succeeded: pc.blue,

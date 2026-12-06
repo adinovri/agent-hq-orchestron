@@ -85,8 +85,9 @@ const ALLOWED_TRANSITIONS: Record<SessionStatus, SessionStatus[]> = {
   // 'running' → 'failed' is likewise headless: a non-zero exit is a real
   // failure with no idle state in between. Harmless for tmux, which simply
   // never takes it.
-  running: ['running', 'idle', 'needs_input', 'succeeded', 'failed', 'killed'],
+  running: ['running', 'idle', 'busy', 'needs_input', 'succeeded', 'failed', 'killed'],
   idle: ['running', 'needs_input', 'sleeping', 'succeeded', 'killed'],
+  busy: ['running', 'idle', 'sleeping', 'succeeded', 'killed'],
   needs_input: ['running', 'idle', 'sleeping', 'succeeded', 'killed'],
   // Two wake-ups, one per mode. A tmux session wakes through 'spawning'
   // because waking it really does cold-start a process. A headless session's
@@ -104,6 +105,9 @@ const ALLOWED_TRANSITIONS: Record<SessionStatus, SessionStatus[]> = {
 
 /** States where nothing is executing, so `idleSince` starts ticking. */
 const IDLE_STATES: SessionStatus[] = ['idle', 'needs_input']
+
+/** States where a turn has ended but background processes are still running. */
+const BUSY_STATES: SessionStatus[] = ['busy']
 
 /**
  * The subset of those the idle sweeper may warm-shut-down.
@@ -593,6 +597,13 @@ export interface SessionManagerConfig {
   /** Milliseconds a session may stay idle/needs_input before its tmux is
    *  released (session goes to 'sleeping'). 0 disables the sweeper. */
   idleTimeoutMs?: number
+  /** How often (ms) a busy session's process tree is polled to check whether
+   *  all background tasks have finished. Default 60 000 (1 min). */
+  busyPollMs?: number
+  /** Maximum ms a session may remain in 'busy' state before it is force-
+   *  transitioned to 'idle' (and then eligible for the normal idle sweeper).
+   *  Guards against permanently-stuck busy sessions. Default 24 h. */
+  busyMaxAgeMs?: number
   /** Absolute path to a shared Claude-memory directory. When set, every
    *  claude spawn/reopen/clone/respawn ensures the per-workspace
    *  `<configDir>/projects/<mangled-cwd>/memory/` is a symlink pointing at
@@ -644,6 +655,8 @@ export class SessionManager {
   private readonly sharedCodexMemoryDir: string
   private readonly headlessStructuredOutput: boolean
   private readonly headlessEnabled: boolean
+  private readonly busyPollMs: number
+  private readonly busyMaxAgeMs: number
   // Optional — needed only for the wake-up path (sleeping → spawning). Kept
   // optional so unit tests don't have to construct a ProjectRegistry.
   private projectResolver: ((projectId: string) => Promise<{ path: string; defaultModel?: string; defaultEffort?: import('@agent-hq-orchestron/shared').EffortLevel }>) | null = null
@@ -653,6 +666,8 @@ export class SessionManager {
   // Per-session warm-shutdown timers armed when the session enters
   // idle/needs_input. Fires warmShutdown() at (idleSince + idleTimeoutMs).
   private readonly idleSweepers = new Map<string, NodeJS.Timeout>()
+  // Per-session polling timers for busy state.
+  private readonly busyPollers = new Map<string, NodeJS.Timeout>()
   // Safety-net sweep interval — catches sessions whose per-session timer
   // was lost (e.g. server crash, dropped notification).
   /** Sessions whose in-flight headless turn was interrupted by the user.
@@ -674,6 +689,8 @@ export class SessionManager {
     this.mcpAutoInject = config.mcpAutoInject
     // Default 15min. Explicit 0 in config disables the sweeper (opt-out).
     this.idleTimeoutMs = config.idleTimeoutMs ?? 15 * 60 * 1000
+    this.busyPollMs = config.busyPollMs ?? 60_000
+    this.busyMaxAgeMs = config.busyMaxAgeMs ?? 24 * 60 * 60 * 1000
     this.sharedMemoryDir = config.sharedMemoryDir ?? ''
     this.sharedCodexMemoryDir = config.sharedCodexMemoryDir ?? ''
     this.headlessStructuredOutput = config.headlessStructuredOutput ?? DEFAULT_HEADLESS_STRUCTURED_OUTPUT
@@ -1663,15 +1680,20 @@ export class SessionManager {
 
     // Interrupted turns write '[Request interrupted by user]' but NO
     // `turn_duration` event, so the tailer/safety-net won't auto-transition.
-    // Proactively flip running → idle here since we know the user chose to
-    // stop. Close any active watcher for cleanliness.
+    // Proactively flip running → busy/idle here since we know the user chose
+    // to stop. Close any active watcher for cleanliness.
     if (session.status === 'running') {
       const w = this.turnWatchers.get(uuid)
       if (w) {
         w.close()
         this.turnWatchers.delete(uuid)
       }
-      const updated = await this.transition(uuid, 'idle').catch(() => session)
+      let nextStatus: SessionStatus = 'idle'
+      if (resolveUseTmux(session.useTmux)) {
+        const { hasBg } = await this.probePaneDescendants(session.tmuxName).catch(() => ({ hasBg: false, samples: [] as string[] }))
+        if (hasBg) nextStatus = 'busy'
+      }
+      const updated = await this.transition(uuid, nextStatus).catch(() => session)
       return updated
     }
     return session
@@ -1727,7 +1749,20 @@ export class SessionManager {
       if (obj.type !== 'system' || obj.subtype !== 'turn_duration') return
       const current = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
       if (current && (current.status === 'running' || current.status === 'idle' || current.status === 'needs_input')) {
-        const next: SessionStatus = textAsksQuestion(lastAssistantText) ? 'needs_input' : 'idle'
+        let next: SessionStatus
+        if (textAsksQuestion(lastAssistantText)) {
+          next = 'needs_input'
+        } else {
+          // Check for background descendants before choosing idle vs busy.
+          // Only probe tmux sessions (headless has no pane to walk).
+          const useTmux = resolveUseTmux(current.useTmux)
+          if (useTmux) {
+            const { hasBg } = await this.probePaneDescendants(current.tmuxName).catch(() => ({ hasBg: false, samples: [] as string[] }))
+            next = hasBg ? 'busy' : 'idle'
+          } else {
+            next = 'idle'
+          }
+        }
         // Only transition if it's a legal move from current state.
         if (ALLOWED_TRANSITIONS[current.status].includes(next)) {
           await this.transition(uuid, next).catch(() => {})
@@ -1754,7 +1789,7 @@ export class SessionManager {
     // Sleeping sessions can also be archived — no tmux to kill, straight
     // path to 'succeeded'. The state machine already allows sleeping →
     // succeeded; this guard was the only thing rejecting the flow.
-    const ARCHIVABLE: SessionStatus[] = ['needs_input', 'idle', 'waiting', 'running', 'sleeping']
+    const ARCHIVABLE: SessionStatus[] = ['needs_input', 'idle', 'busy', 'waiting', 'running', 'sleeping']
     if (!ARCHIVABLE.includes(session.status)) {
       throw new Error(`Cannot archive session in ${session.status} state`)
     }
@@ -1866,6 +1901,7 @@ export class SessionManager {
     const terminal: SessionStatus[] = ['succeeded', 'failed', 'killed']
     const now = new Date().toISOString()
     // Track idleSince: set when entering an idle-ish state, clear when leaving.
+    // `busy` does NOT count as idle — the session is still doing work.
     let nextIdleSince: string | null | undefined = session.idleSince ?? null
     if (IDLE_STATES.includes(newStatus) && !IDLE_STATES.includes(session.status)) {
       nextIdleSince = now
@@ -1886,10 +1922,19 @@ export class SessionManager {
     // the sweep releases a window, for headless it is symbolic (see
     // armIdleSweeper). `needs_input` arms nothing and disarms what is already
     // armed: it is waiting on a person, not ageing out (SWEEPABLE_IDLE_STATES).
+    // `busy` has its own poller — no idle sweeper.
     if (SWEEPABLE_IDLE_STATES.includes(newStatus)) {
+      this.clearBusyPoller(uuid)
       this.armIdleSweeper(uuid)
+    } else if (BUSY_STATES.includes(newStatus)) {
+      this.clearIdleSweeper(uuid)
+      // Arm busy poller if not already running. busySince = now.
+      if (!this.busyPollers.has(uuid)) {
+        this.armBusyPoll(uuid, session.tmuxName, Date.now())
+      }
     } else {
       this.clearIdleSweeper(uuid)
+      this.clearBusyPoller(uuid)
     }
 
     return updated
@@ -1935,6 +1980,145 @@ export class SessionManager {
     }
   }
 
+  // ── Busy-state process-tree probe ─────────────────────────────────────
+
+  /** Shell/session commands that are always present in a pane and are not
+   *  background tasks spawned by Claude. Processes whose `comm` matches any
+   *  of these are ignored during the probe. */
+  private static readonly PROC_WHITELIST = new Set([
+    'bash', 'zsh', 'sh', 'fish', 'tmux', 'claude', 'node',
+    'vim', 'vi', 'less', 'tail', 'man', 'nano',
+  ])
+
+  /**
+   * Walk the process tree rooted at `rootPid` via `ps -eo pid,ppid,comm`
+   * and return whether any descendant has a `comm` not in the whitelist.
+   *
+   * Returns { hasBg: false, samples: [] } gracefully on any error (e.g.
+   * tmux pane gone, ps unavailable).
+   */
+  async probePaneDescendants(tmuxName: string): Promise<{ hasBg: boolean; samples: string[] }> {
+    const { exec } = await import('node:child_process')
+    const { promisify } = await import('node:util')
+    const execAsync = promisify(exec)
+
+    // Step 1: get the pane_pid from tmux.
+    let panePid: number
+    try {
+      const { stdout } = await execAsync(
+        `tmux list-panes -t ${tmuxName} -F '#{pane_pid}'`,
+        { timeout: 3000 },
+      )
+      const pid = parseInt(stdout.trim(), 10)
+      if (!pid || isNaN(pid)) return { hasBg: false, samples: [] }
+      panePid = pid
+    } catch {
+      return { hasBg: false, samples: [] }
+    }
+
+    // Step 2: get all processes as pid/ppid/comm table.
+    let psLines: string[]
+    try {
+      const { stdout } = await execAsync('ps -eo pid,ppid,comm --no-headers', { timeout: 5000 })
+      psLines = stdout.trim().split('\n').filter(Boolean)
+    } catch {
+      return { hasBg: false, samples: [] }
+    }
+
+    // Build pid → { ppid, comm } map.
+    const procMap = new Map<number, { ppid: number; comm: string }>()
+    for (const line of psLines) {
+      const parts = line.trim().split(/\s+/)
+      const pid = parseInt(parts[0] ?? '', 10)
+      const ppid = parseInt(parts[1] ?? '', 10)
+      const comm = parts.slice(2).join(' ')
+      if (!isNaN(pid) && !isNaN(ppid)) {
+        procMap.set(pid, { ppid, comm })
+      }
+    }
+
+    // BFS from panePid to find all descendants.
+    const queue: number[] = [panePid]
+    const visited = new Set<number>([panePid])
+    const bgSamples: string[] = []
+
+    // Build child-map for efficient BFS.
+    const childrenOf = new Map<number, number[]>()
+    for (const [pid, { ppid }] of procMap) {
+      if (!childrenOf.has(ppid)) childrenOf.set(ppid, [])
+      childrenOf.get(ppid)!.push(pid)
+    }
+
+    while (queue.length > 0) {
+      const current = queue.shift()!
+      for (const child of childrenOf.get(current) ?? []) {
+        if (visited.has(child)) continue
+        visited.add(child)
+        queue.push(child)
+        const info = procMap.get(child)
+        if (info && !SessionManager.PROC_WHITELIST.has(info.comm)) {
+          if (bgSamples.length < 10) bgSamples.push(info.comm)
+        }
+      }
+    }
+
+    return { hasBg: bgSamples.length > 0, samples: bgSamples }
+  }
+
+  // ── Busy poller (poll process tree while in 'busy' state) ─────────────
+
+  private armBusyPoll(uuid: string, tmuxName: string, busySince: number): void {
+    this.clearBusyPoller(uuid)
+    const t = setTimeout(() => {
+      this._doBusyPollTick(uuid, tmuxName, busySince).catch((err) => {
+        console.warn(`[session-manager] busyPoll ${uuid.slice(0, 8)} failed: ${(err as Error).message}`)
+      })
+    }, this.busyPollMs)
+    if (typeof t.unref === 'function') t.unref()
+    this.busyPollers.set(uuid, t)
+  }
+
+  private clearBusyPoller(uuid: string): void {
+    const t = this.busyPollers.get(uuid)
+    if (t) {
+      clearTimeout(t)
+      this.busyPollers.delete(uuid)
+    }
+  }
+
+  private async _doBusyPollTick(uuid: string, tmuxName: string, busySince: number): Promise<void> {
+    const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
+    if (!session || !BUSY_STATES.includes(session.status)) return
+
+    // keepAwake: skip entirely (session won't be swept anyway)
+    if (session.keepAwake) {
+      this.armBusyPoll(uuid, tmuxName, busySince)
+      return
+    }
+
+    // Guardrail: busy too long → force idle
+    if (Date.now() - busySince >= this.busyMaxAgeMs) {
+      console.warn(
+        `[session-manager] busy-cap: session ${uuid.slice(0, 8)} exceeded busyMaxAgeMs (${this.busyMaxAgeMs}ms), forcing → idle`,
+      )
+      await this.transition(uuid, 'idle').catch(() => {})
+      return
+    }
+
+    const { hasBg, samples } = await this.probePaneDescendants(tmuxName)
+    if (!hasBg) {
+      console.info(
+        `[session-manager] busyPoll ${uuid.slice(0, 8)}: process tree clean → idle`,
+      )
+      await this.transition(uuid, 'idle').catch(() => {})
+    } else {
+      console.info(
+        `[session-manager] busyPoll ${uuid.slice(0, 8)}: still busy [${samples.slice(0, 3).join(', ')}]`,
+      )
+      this.armBusyPoll(uuid, tmuxName, busySince)
+    }
+  }
+
   /**
    * Transition the session to 'sleeping', releasing whatever it was holding.
    * Called by the idle timer and by the safety-net sweep. Idempotent — a
@@ -1954,6 +2138,8 @@ export class SessionManager {
     const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
     if (!session) return
     if (!SWEEPABLE_IDLE_STATES.includes(session.status)) return
+    // keepAwake: never warm-shutdown this session.
+    if (session.keepAwake) return
     if (!resolveUseTmux(session.useTmux)) {
       // Symbolic sleep: record only, nothing to release.
       //
@@ -1994,11 +2180,22 @@ export class SessionManager {
       }, 10 * 60 * 1000)
       if (typeof this.safetyNetSweep.unref === 'function') this.safetyNetSweep.unref()
     }
-    if (this.idleTimeoutMs <= 0) return
     const sessions = await this.list()
     const now = Date.now()
+
+    // Resume busy pollers for sessions stuck in 'busy' across a server restart.
+    for (const s of sessions) {
+      if (!BUSY_STATES.includes(s.status)) continue
+      if (s.keepAwake) continue
+      // busySince approximated as lastActivityAt (the moment we entered busy).
+      const busySince = s.lastActivityAt ? Date.parse(s.lastActivityAt) : now
+      this.armBusyPoll(s.id, s.tmuxName, busySince)
+    }
+
+    if (this.idleTimeoutMs <= 0) return
     for (const s of sessions) {
       if (!SWEEPABLE_IDLE_STATES.includes(s.status)) continue
+      if (s.keepAwake) continue
       // Both modes — a headless session sleeps symbolically (armIdleSweeper).
       const since = s.idleSince ? Date.parse(s.idleSince) : Date.parse(s.endedAt ?? s.startedAt)
       const idleFor = now - since
@@ -2133,7 +2330,7 @@ export class SessionManager {
    *  at its assignment below. */
   async updateMetadata(
     uuid: string,
-    patch: { model?: string; effort?: import('@agent-hq-orchestron/shared').EffortLevel | ''; useTmux?: boolean },
+    patch: { model?: string; effort?: import('@agent-hq-orchestron/shared').EffortLevel | ''; useTmux?: boolean; keepAwake?: boolean },
   ): Promise<SessionMetadata> {
     const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
     if (!session) throw new Error(`Session not found: ${uuid}`)
@@ -2150,7 +2347,10 @@ export class SessionManager {
     const HEADLESS_AT_REST: SessionStatus[] = ['idle', 'needs_input']
     const headlessAtRest =
       !resolveUseTmux(session.useTmux) && HEADLESS_AT_REST.includes(session.status)
-    if (!EDITABLE.includes(session.status) && !headlessAtRest) {
+    // keepAwake is always patchable regardless of state (it just flips a flag).
+    const keepAwakeOnlyPatch = patch.keepAwake !== undefined &&
+      patch.model === undefined && patch.effort === undefined && patch.useTmux === undefined
+    if (!EDITABLE.includes(session.status) && !headlessAtRest && !keepAwakeOnlyPatch) {
       throw new Error(
         `Cannot edit metadata on active session (status: ${session.status}). ` +
         `Kill it or let it sleep first — metadata edits only apply on next spawn.`,
@@ -2162,6 +2362,9 @@ export class SessionManager {
     }
     if (patch.effort !== undefined) {
       next.effort = patch.effort === '' ? undefined : patch.effort
+    }
+    if (patch.keepAwake !== undefined) {
+      next.keepAwake = patch.keepAwake
     }
     // Stored as an explicit boolean (never cleared back to undefined) so the
     // next spawn reads an unambiguous value.
@@ -2243,10 +2446,21 @@ export class SessionManager {
   private async sweepOrphans(): Promise<void> {
     const sessions = await this.list()
     await this.sweepZombies(sessions)
+
+    // Re-arm any busy pollers that were lost (e.g. from a previous iteration).
+    for (const s of sessions) {
+      if (!BUSY_STATES.includes(s.status)) continue
+      if (s.keepAwake) continue
+      if (this.busyPollers.has(s.id)) continue
+      const busySince = s.lastActivityAt ? Date.parse(s.lastActivityAt) : Date.now()
+      this.armBusyPoll(s.id, s.tmuxName, busySince)
+    }
+
     if (this.idleTimeoutMs <= 0) return
     const now = Date.now()
     for (const s of sessions) {
       if (!SWEEPABLE_IDLE_STATES.includes(s.status)) continue
+      if (s.keepAwake) continue
       if (this.idleSweepers.has(s.id)) continue    // covered by primary timer
       const since = s.idleSince ? Date.parse(s.idleSince) : Date.parse(s.endedAt ?? s.startedAt)
       if (now - since >= this.idleTimeoutMs) {

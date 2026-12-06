@@ -912,6 +912,7 @@ export function sessionsPlugin(
         model: z.string().optional(),
         effort: z.union([z.enum(['low', 'medium', 'high', 'xhigh', 'max']), z.literal('')]).optional(),
         useTmux: z.boolean().optional(),
+        keepAwake: z.boolean().optional(),
       }).safeParse(req.body ?? {})
       if (!body.success) return reply.code(400).send({ error: body.error.flatten() })
       // Same masking rule as spawn. A patch that leaves useTmux alone stays
@@ -938,6 +939,7 @@ export function sessionsPlugin(
           model: body.data.model,
           effort: body.data.effort as import('@agent-hq-orchestron/shared').EffortLevel | '' | undefined,
           useTmux: patchUseTmux,
+          keepAwake: body.data.keepAwake,
         })
         const coerced = headlessCoercion(patchCoerced)
         return coerced ? { ...updated, coerced } : updated

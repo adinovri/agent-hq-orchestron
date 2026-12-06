@@ -6,6 +6,7 @@ export type SessionStatus =
   | 'running'
   | 'needs_input'     // Agent posed a question — user answer required
   | 'idle'            // Turn done, session alive, no explicit question
+  | 'busy'            // Turn done but pane has live descendant processes (bg tasks)
   | 'sleeping'        // Idle beyond threshold, tmux released. Wakes on send.
   | 'succeeded'       // User marked done + session archived (terminal, read-only)
   | 'failed'
@@ -66,6 +67,10 @@ export interface SessionMetadata {
   useTmux?: boolean
   failureReason?: string
   metadata: Record<string, unknown>
+  /** When true, the idle sweeper will not warm-shut-down this session and
+   *  the busy-poll will not transition it to sleeping. Useful when the user
+   *  has intentionally left long-running background tasks running. */
+  keepAwake?: boolean
   /** Runtime hint (not persisted): does the underlying Claude JSONL exist
    *  on disk? Populated by the API layer during list/get. Consumers use this
    *  to decide whether reopen/fork will succeed — false means resume will

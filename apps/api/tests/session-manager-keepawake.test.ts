@@ -1,0 +1,200 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import { SessionManager } from '../src/domain/session-manager.js'
+import { AdapterRegistry } from '../src/adapters/registry.js'
+import type { AgentAdapter, SessionMetadata, TmuxHandle } from '@agent-hq-orchestron/shared'
+
+let tmpDir: string
+
+function makeAdapter(overrides?: Partial<AgentAdapter>): AgentAdapter {
+  return {
+    name: 'mock',
+    spawn: vi.fn().mockResolvedValue({
+      tmuxName: 'mock-session',
+      claudeUuid: '00000000-0000-0000-0000-000000000001',
+      jsonlPath: '/tmp/mock.jsonl',
+    } satisfies TmuxHandle),
+    resume: vi.fn().mockResolvedValue({
+      tmuxName: 'mock-resume',
+      claudeUuid: '00000000-0000-0000-0000-000000000001',
+      jsonlPath: '/tmp/mock.jsonl',
+    } satisfies TmuxHandle),
+    sendPrompt: vi.fn().mockResolvedValue(undefined),
+    waitTuiReady: vi.fn().mockResolvedValue(undefined),
+    kill: vi.fn().mockResolvedValue(undefined),
+    ...overrides,
+  }
+}
+
+function makeManager(adapter: AgentAdapter, idleTimeoutMs = 100) {
+  const registry = new AdapterRegistry()
+  registry.register('claude', adapter)
+  return new SessionManager(
+    { dataDir: tmpDir, maxConcurrent: 10, idleTimeoutMs },
+    registry,
+  )
+}
+
+function seedSession(id: string, over: Partial<SessionMetadata>): void {
+  const sessionsDir = path.join(tmpDir, 'sessions')
+  fs.mkdirSync(sessionsDir, { recursive: true })
+  const now = new Date().toISOString()
+  const rec: SessionMetadata = {
+    id,
+    projectId: 'p1',
+    agentType: 'claude',
+    status: 'idle',
+    useTmux: true,
+    tmuxName: 'mock-session',
+    claudeSessionUuid: '00000000-0000-0000-0000-000000000001',
+    jsonlPath: '/tmp/mock.jsonl',
+    initialPrompt: 'hi',
+    finalResponse: null,
+    tokenUsage: null,
+    costUsd: null,
+    startedAt: now,
+    endedAt: null,
+    lastActivityAt: now,
+    idleSince: now,
+    detached: false,
+    parentSessionId: null,
+    metadata: {},
+    ...over,
+  }
+  fs.writeFileSync(path.join(sessionsDir, `${id}.json`), JSON.stringify(rec))
+}
+
+function readSession(id: string): SessionMetadata {
+  return JSON.parse(
+    fs.readFileSync(path.join(tmpDir, 'sessions', `${id}.json`), 'utf8')
+  ) as SessionMetadata
+}
+
+beforeEach(() => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'keepawake-test-'))
+})
+
+afterEach(() => {
+  fs.rmSync(tmpDir, { recursive: true, force: true })
+  vi.restoreAllMocks()
+})
+
+// ── keepAwake flag in metadata ────────────────────────────────────────────────
+
+describe('keepAwake flag', () => {
+  it('is not set by default', async () => {
+    const mgr = makeManager(makeAdapter())
+    const id = 'eeeeeeee-0000-0000-0000-000000000001'
+    seedSession(id, {})
+    const rec = readSession(id)
+    expect(rec.keepAwake).toBeUndefined()
+  })
+
+  it('updateMetadata can set keepAwake=true on idle session', async () => {
+    const mgr = makeManager(makeAdapter())
+    const id = 'eeeeeeee-0000-0000-0000-000000000002'
+    seedSession(id, { status: 'idle' })
+    const updated = await mgr.updateMetadata(id, { keepAwake: true })
+    expect(updated.keepAwake).toBe(true)
+    expect(readSession(id).keepAwake).toBe(true)
+  })
+
+  it('updateMetadata can set keepAwake=false on idle session', async () => {
+    const mgr = makeManager(makeAdapter())
+    const id = 'eeeeeeee-0000-0000-0000-000000000003'
+    seedSession(id, { status: 'idle', keepAwake: true })
+    const updated = await mgr.updateMetadata(id, { keepAwake: false })
+    expect(updated.keepAwake).toBe(false)
+  })
+
+  it('updateMetadata can set keepAwake on busy session', async () => {
+    const mgr = makeManager(makeAdapter())
+    const id = 'eeeeeeee-0000-0000-0000-000000000004'
+    seedSession(id, { status: 'busy', idleSince: null })
+    const updated = await mgr.updateMetadata(id, { keepAwake: true })
+    expect(updated.keepAwake).toBe(true)
+  })
+})
+
+// ── warmShutdown respects keepAwake ──────────────────────────────────────────
+
+describe('warmShutdown skips keepAwake sessions', () => {
+  it('does not kill tmux or transition when keepAwake=true', async () => {
+    const adapter = makeAdapter()
+    const mgr = makeManager(adapter)
+    const id = 'ffffffff-0000-0000-0000-000000000001'
+    seedSession(id, { status: 'idle', keepAwake: true, idleSince: new Date().toISOString() })
+    await mgr.warmShutdown(id)
+    const rec = readSession(id)
+    expect(rec.status).toBe('idle')
+    expect(adapter.kill).not.toHaveBeenCalled()
+  })
+
+  it('still shuts down when keepAwake=false', async () => {
+    const adapter = makeAdapter()
+    const mgr = makeManager(adapter)
+    const id = 'ffffffff-0000-0000-0000-000000000002'
+    seedSession(id, { status: 'idle', keepAwake: false, idleSince: new Date().toISOString() })
+    await mgr.warmShutdown(id)
+    const rec = readSession(id)
+    expect(rec.status).toBe('sleeping')
+    expect(adapter.kill).toHaveBeenCalled()
+  })
+})
+
+// ── resumeIdleSweepers skips keepAwake idle sessions ─────────────────────────
+
+describe('resumeIdleSweepers skips keepAwake sessions', () => {
+  it('does not arm idle sweeper for keepAwake=true idle session', async () => {
+    const id = 'aaaaaaaa-1111-0000-0000-000000000001'
+    // Set idleSince far in the past so it would normally be swept immediately.
+    seedSession(id, {
+      status: 'idle',
+      keepAwake: true,
+      idleSince: new Date(Date.now() - 999_999).toISOString(),
+    })
+    const adapter = makeAdapter()
+    const mgr = makeManager(adapter, 100)  // 100ms idle timeout
+    await mgr.resumeIdleSweepers()
+    // Sleep briefly to let any rogue timer fire
+    await new Promise((r) => setTimeout(r, 50))
+    const rec = readSession(id)
+    expect(rec.status).toBe('idle')
+    expect(adapter.kill).not.toHaveBeenCalled()
+  })
+
+  it('arms idle sweeper normally for keepAwake=false', async () => {
+    const id = 'aaaaaaaa-1111-0000-0000-000000000002'
+    seedSession(id, {
+      status: 'idle',
+      keepAwake: false,
+      idleSince: new Date(Date.now() - 999_999).toISOString(),
+    })
+    const adapter = makeAdapter()
+    const mgr = makeManager(adapter, 1)  // 1ms idle timeout — fires immediately
+    await mgr.resumeIdleSweepers()
+    // Let the timer fire
+    await new Promise((r) => setTimeout(r, 100))
+    const rec = readSession(id)
+    expect(rec.status).toBe('sleeping')
+  })
+})
+
+// ── busy poll skips keepAwake sessions ───────────────────────────────────────
+
+describe('busy poll skips keepAwake sessions', () => {
+  it('does not transition to idle when keepAwake=true', async () => {
+    const mgr = makeManager(makeAdapter(), 0)
+    const id = 'bbbbbbbb-1111-0000-0000-000000000001'
+    seedSession(id, { status: 'busy', keepAwake: true, idleSince: null })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    vi.spyOn(mgr as any, 'probePaneDescendants').mockResolvedValue({ hasBg: false, samples: [] })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await (mgr as any)._doBusyPollTick(id, 'mock-session', Date.now())
+    const rec = readSession(id)
+    // Should stay busy because keepAwake=true re-arms instead of transitioning
+    expect(rec.status).toBe('busy')
+  })
+})

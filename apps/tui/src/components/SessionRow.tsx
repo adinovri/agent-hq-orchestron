@@ -8,6 +8,7 @@ const STATUS_COLOR: Record<string, string> = {
   running: 'green',
   needs_input: 'magenta',
   idle: 'white',
+  busy: 'yellow',
   sleeping: 'gray',
   succeeded: 'blue',
   failed: 'red',

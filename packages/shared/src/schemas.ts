@@ -17,6 +17,7 @@ export const SessionStatusSchema = z.enum([
   'running',
   'needs_input',
   'idle',
+  'busy',
   'sleeping',
   'succeeded',
   'failed',
@@ -66,6 +67,7 @@ export const SessionMetadataSchema = z.object({
     .optional(),
   failureReason: z.string().optional(),
   metadata: z.record(z.unknown()),
+  keepAwake: z.boolean().optional(),
 })
 
 // ============================================================================

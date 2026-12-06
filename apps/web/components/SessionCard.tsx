@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { useState } from 'react'
 import { SessionMetadata } from '@agent-hq-orchestron/shared'
 import { Button } from '@/components/ui/button'
 import { StatusPill } from '@/components/StatusPill'
@@ -8,8 +9,9 @@ import { formatRelative, formatDuration } from '@/lib/time'
 import { isActive } from '@/lib/status'
 import { useHeadlessBadgeVisible, useIdleTimeoutMs } from '@/lib/server-config'
 import { useIdleChip } from '@/lib/use-idle-chip'
-import { Sparkles, Terminal, Bot, X, GitBranch, Zap } from 'lucide-react'
+import { Sparkles, Terminal, Bot, X, GitBranch, Zap, Lock, Unlock } from 'lucide-react'
 import { implicitDefaultModel, implicitDefaultEffort } from '@/lib/models'
+import { apiFetch } from '@/lib/fetcher'
 
 interface Props {
   session: SessionMetadata
@@ -37,6 +39,21 @@ const AGENT_ICON: Record<string, React.ReactNode> = {
 }
 
 export function SessionCard({ session, onKill, killing, projectName, projectDefaultModel, projectDefaultEffort, descendantCount, parentLabel, parentTitle }: Props) {
+  const [keepAwake, setKeepAwake] = useState(session.keepAwake ?? false)
+  const [togglingKeepAwake, setTogglingKeepAwake] = useState(false)
+
+  async function toggleKeepAwake(e: React.MouseEvent) {
+    e.preventDefault()
+    e.stopPropagation()
+    if (togglingKeepAwake) return
+    setTogglingKeepAwake(true)
+    const next = !keepAwake
+    try {
+      await apiFetch(`/api/sessions/${session.id}`, { method: 'PATCH', body: JSON.stringify({ keepAwake: next }) })
+      setKeepAwake(next)
+    } catch { /* ignore */ }
+    setTogglingKeepAwake(false)
+  }
   const harnessDefaultModel = implicitDefaultModel(session.agentType)
   const harnessDefaultEffort = implicitDefaultEffort(session.agentType)
   const model = session.model ?? projectDefaultModel ?? harnessDefaultModel
@@ -160,6 +177,15 @@ export function SessionCard({ session, onKill, killing, projectName, projectDefa
                 idle {idleChip.idleMin}m
               </span>
             )}
+            {keepAwake && (
+              <span
+                className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded font-mono bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300"
+                title="Keep-awake: idle sweeper disabled for this session"
+              >
+                <Lock className="w-3 h-3" />
+                keep-awake
+              </span>
+            )}
             <span
               className="text-xs text-zinc-400 dark:text-zinc-500 font-mono"
               title={`orchestron session id: ${session.id}`}
@@ -197,22 +223,34 @@ export function SessionCard({ session, onKill, killing, projectName, projectDefa
           </div>
         </div>
 
-        {active && (
+        <div className="flex items-center gap-1 shrink-0">
           <Button
             variant="ghost"
             size="sm"
-            className="shrink-0 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950 h-8 w-8 p-0"
-            disabled={killing}
-            title="Kill session"
-            onClick={(e) => {
-              e.preventDefault()
-              e.stopPropagation()
-              onKill(session.id)
-            }}
+            className={`h-8 w-8 p-0 ${keepAwake ? 'text-sky-600 hover:text-sky-700 hover:bg-sky-50 dark:hover:bg-sky-950' : 'text-zinc-400 hover:text-zinc-600 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}
+            disabled={togglingKeepAwake}
+            title={keepAwake ? 'Keep-awake ON — click to disable' : 'Keep-awake OFF — click to prevent idle sweep'}
+            onClick={toggleKeepAwake}
           >
-            <X className="w-4 h-4" />
+            {keepAwake ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
           </Button>
-        )}
+          {active && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950 h-8 w-8 p-0"
+              disabled={killing}
+              title="Kill session"
+              onClick={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                onKill(session.id)
+              }}
+            >
+              <X className="w-4 h-4" />
+            </Button>
+          )}
+        </div>
       </div>
     </Link>
   )
