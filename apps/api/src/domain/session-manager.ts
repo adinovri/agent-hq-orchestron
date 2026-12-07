@@ -1997,10 +1997,19 @@ export class SessionManager {
    *  MCP connector gets stuck in `busy` forever. */
   private static readonly PROC_COMPANION_SUBSTR = ['mcp']
 
+  /** Comm prefixes that are Node worker-thread renames spawned by the
+   *  Claude TUI itself (`node-MainThread`, `node-Watchdog`, ...). The bare
+   *  `node` executable name is already in PROC_WHITELIST; these renames
+   *  are the same process reporting a thread-tagged comm. */
+  private static readonly PROC_COMPANION_PREFIX = ['node-']
+
   private static isIdleProcess(comm: string): boolean {
     if (SessionManager.PROC_WHITELIST.has(comm)) return true
     for (const needle of SessionManager.PROC_COMPANION_SUBSTR) {
       if (comm.includes(needle)) return true
+    }
+    for (const prefix of SessionManager.PROC_COMPANION_PREFIX) {
+      if (comm.startsWith(prefix)) return true
     }
     return false
   }
