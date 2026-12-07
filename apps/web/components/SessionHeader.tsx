@@ -317,16 +317,20 @@ export function SessionHeader({ session, descendantCount, parentPrompt, readOnly
           </div>
           {!readOnly && (
             <div className="flex items-center gap-1 shrink-0">
-              <Button
-                variant="ghost"
-                size="sm"
-                className={`h-8 w-8 p-0 ${keepAwake ? 'text-sky-600 hover:text-sky-700 hover:bg-sky-50 dark:hover:bg-sky-950' : 'text-zinc-400 hover:text-zinc-600 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}
-                disabled={togglingKeepAwake}
-                onClick={toggleKeepAwake}
-                title={keepAwake ? 'Keep-awake ON — click to disable (session can sweep to sleeping on idle)' : 'Keep-awake OFF — click to prevent idle sweep'}
-              >
-                {keepAwake ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
-              </Button>
+              {/* Terminal states can't be swept — hide padlock to avoid
+               *  misleading UX. sleeping stays shown because it survives a Reopen. */}
+              {!['succeeded', 'failed', 'killed'].includes(session.status) && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className={`h-8 w-8 p-0 ${keepAwake ? 'text-sky-600 hover:text-sky-700 hover:bg-sky-50 dark:hover:bg-sky-950' : 'text-zinc-400 hover:text-zinc-600 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}
+                  disabled={togglingKeepAwake}
+                  onClick={toggleKeepAwake}
+                  title={keepAwake ? 'Keep-awake ON — click to disable (session can sweep to sleeping on idle)' : 'Keep-awake OFF — click to prevent idle sweep'}
+                >
+                  {keepAwake ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
+                </Button>
+              )}
               {canReopen && onReopen && (
                 <Button
                   variant="ghost"
