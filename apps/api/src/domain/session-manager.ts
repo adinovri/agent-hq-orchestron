@@ -2422,6 +2422,34 @@ export class SessionManager {
       next.useTmux = patch.useTmux
     }
     await writeJson(this.sessionPath(uuid), next)
+
+    // Reconcile idle/busy lifecycle timers when keepAwake flips. The timers
+    // were skipped on the original state transition while the flag was on,
+    // so turning it off has to re-arm them explicitly — and if the session
+    // has already been sitting past the idle timeout the whole time, fire
+    // warmShutdown now instead of waiting another full window.
+    if (patch.keepAwake !== undefined) {
+      if (next.keepAwake) {
+        this.clearIdleSweeper(uuid)
+        this.clearBusyPoller(uuid)
+      } else {
+        if (SWEEPABLE_IDLE_STATES.includes(next.status) && this.idleTimeoutMs > 0) {
+          const since = next.idleSince ? Date.parse(next.idleSince) : Date.parse(next.endedAt ?? next.startedAt)
+          const idleFor = Date.now() - since
+          if (idleFor >= this.idleTimeoutMs) {
+            this.warmShutdown(uuid).catch((err) => {
+              console.warn(`[session-manager] warmShutdown ${uuid.slice(0, 8)} after keepAwake=off failed: ${(err as Error).message}`)
+            })
+          } else {
+            this.armIdleSweeper(uuid)
+          }
+        } else if (BUSY_STATES.includes(next.status)) {
+          const busySince = next.lastActivityAt ? Date.parse(next.lastActivityAt) : Date.now()
+          this.armBusyPoll(uuid, next.tmuxName, busySince)
+        }
+      }
+    }
+
     return next
   }
 
