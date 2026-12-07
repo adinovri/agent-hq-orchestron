@@ -1990,6 +1990,21 @@ export class SessionManager {
     'vim', 'vi', 'less', 'tail', 'man', 'nano',
   ])
 
+  /** Comm substrings that mark a process as a Claude-managed companion
+   *  (MCP servers, in particular) and therefore not a user bg task. A
+   *  Claude TUI always has at least one of these as long as it has any
+   *  MCP server configured, so without this check every session with an
+   *  MCP connector gets stuck in `busy` forever. */
+  private static readonly PROC_COMPANION_SUBSTR = ['mcp']
+
+  private static isIdleProcess(comm: string): boolean {
+    if (SessionManager.PROC_WHITELIST.has(comm)) return true
+    for (const needle of SessionManager.PROC_COMPANION_SUBSTR) {
+      if (comm.includes(needle)) return true
+    }
+    return false
+  }
+
   /**
    * Walk the process tree rooted at `rootPid` via `ps -eo pid,ppid,comm`
    * and return whether any descendant has a `comm` not in the whitelist.
@@ -2056,7 +2071,7 @@ export class SessionManager {
         visited.add(child)
         queue.push(child)
         const info = procMap.get(child)
-        if (info && !SessionManager.PROC_WHITELIST.has(info.comm)) {
+        if (info && !SessionManager.isIdleProcess(info.comm)) {
           if (bgSamples.length < 10) bgSamples.push(info.comm)
         }
       }
