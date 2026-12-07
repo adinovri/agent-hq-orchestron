@@ -31,14 +31,14 @@ interface UploadedFile {
 
 // Queue-during-run: allow sending while the agent is still thinking; the
 // TUI buffers the paste and processes it as the next turn.
-const ENABLED: SessionStatus[] = ['needs_input', 'idle', 'waiting', 'running', 'sleeping']
+const ENABLED: SessionStatus[] = ['needs_input', 'idle', 'busy', 'waiting', 'running', 'sleeping']
 
 // Headless has no input queue. Each turn is its own process with no stdin,
 // so there is nothing to paste into while one is running — the API refuses
 // it, and greying the box out says so before the user types a paragraph.
 // `sleeping` IS reachable (the idle sweeper gets there symbolically) and
 // sending is what wakes it; `waiting` never occurs headless.
-const ENABLED_HEADLESS: SessionStatus[] = ['needs_input', 'idle', 'sleeping']
+const ENABLED_HEADLESS: SessionStatus[] = ['needs_input', 'idle', 'busy', 'sleeping']
 
 /** Hint text per status, harness-labelled. */
 function hintFor(status: SessionStatus, label: string, useTmux: boolean): string {
@@ -50,6 +50,7 @@ function hintFor(status: SessionStatus, label: string, useTmux: boolean): string
       : `${label} is running this turn — headless takes no queued input. Wait, or interrupt.`
     case 'needs_input': return `Type your reply`
     case 'idle':        return useTmux ? `Send a follow-up` : `Send the next turn`
+    case 'busy':        return `Background task still running — send a follow-up anyway`
     case 'sleeping':    return useTmux
       ? `Session is sleeping — send to wake it up (~3s cold start)`
       : `Session is sleeping — send to wake it up (nothing was released, so no cold start)`

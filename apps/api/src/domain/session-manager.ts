@@ -1364,7 +1364,7 @@ export class SessionManager {
     session: SessionMetadata,
     prompt: string,
   ): Promise<SessionMetadata> {
-    const ALLOWED: SessionStatus[] = ['idle', 'needs_input', 'sleeping']
+    const ALLOWED: SessionStatus[] = ['idle', 'needs_input', 'busy', 'sleeping']
     if (!ALLOWED.includes(session.status)) {
       throw new Error(
         session.status === 'running' || session.status === 'spawning'
@@ -1554,7 +1554,7 @@ export class SessionManager {
     // Allow queue-during-run: Claude TUI buffers the pasted input and sends
     // it as the next turn after the current one finishes. Only reject when
     // the session is terminal or still initializing.
-    const INPUT_ALLOWED: SessionStatus[] = ['needs_input', 'idle', 'waiting', 'running']
+    const INPUT_ALLOWED: SessionStatus[] = ['needs_input', 'idle', 'busy', 'waiting', 'running']
     if (!INPUT_ALLOWED.includes(session.status)) {
       throw new Error(`Cannot send input while session is ${session.status}`)
     }
