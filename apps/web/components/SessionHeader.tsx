@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { StatusPill } from '@/components/StatusPill'
 import { isActive } from '@/lib/status'
 import { formatRelative, formatDuration } from '@/lib/time'
-import { X, Check, GitBranch, ChevronDown, ChevronUp, Play, GitFork, RotateCcw, Copy, ClipboardCheck, Trash2, Download, Loader2, Pencil, Zap } from 'lucide-react'
+import { X, Check, GitBranch, ChevronDown, ChevronUp, Play, GitFork, RotateCcw, Copy, ClipboardCheck, Trash2, Download, Loader2, Pencil, Zap, Lock, Unlock } from 'lucide-react'
 import { useState } from 'react'
 import { implicitDefaultModel, implicitDefaultEffort } from '@/lib/models'
 import { apiFetch } from '@/lib/fetcher'
@@ -167,6 +167,19 @@ export function SessionHeader({ session, descendantCount, parentPrompt, readOnly
   // Respawn always available on terminal — doesn't need the old JSONL.
   const canRespawn = isTerminal
   const [expanded, setExpanded] = useState(false)
+  const [keepAwake, setKeepAwake] = useState(session.keepAwake ?? false)
+  const [togglingKeepAwake, setTogglingKeepAwake] = useState(false)
+
+  async function toggleKeepAwake() {
+    if (togglingKeepAwake) return
+    setTogglingKeepAwake(true)
+    const next = !keepAwake
+    try {
+      await apiFetch(`/api/sessions/${session.id}`, { method: 'PATCH', body: JSON.stringify({ keepAwake: next }) })
+      setKeepAwake(next)
+    } catch { /* leave state as-is on failure */ }
+    setTogglingKeepAwake(false)
+  }
 
   return (
     <div className="bg-white dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800">
@@ -304,6 +317,16 @@ export function SessionHeader({ session, descendantCount, parentPrompt, readOnly
           </div>
           {!readOnly && (
             <div className="flex items-center gap-1 shrink-0">
+              <Button
+                variant="ghost"
+                size="sm"
+                className={`h-8 w-8 p-0 ${keepAwake ? 'text-sky-600 hover:text-sky-700 hover:bg-sky-50 dark:hover:bg-sky-950' : 'text-zinc-400 hover:text-zinc-600 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}
+                disabled={togglingKeepAwake}
+                onClick={toggleKeepAwake}
+                title={keepAwake ? 'Keep-awake ON — click to disable (session can sweep to sleeping on idle)' : 'Keep-awake OFF — click to prevent idle sweep'}
+              >
+                {keepAwake ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
+              </Button>
               {canReopen && onReopen && (
                 <Button
                   variant="ghost"
