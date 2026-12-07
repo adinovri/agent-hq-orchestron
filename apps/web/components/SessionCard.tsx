@@ -49,7 +49,11 @@ export function SessionCard({ session, onKill, killing, projectName, projectDefa
     setTogglingKeepAwake(true)
     const next = !keepAwake
     try {
-      await apiFetch(`/api/sessions/${session.id}`, { method: 'PATCH', body: JSON.stringify({ keepAwake: next }) })
+      await apiFetch(`/api/sessions/${session.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keepAwake: next }),
+      })
       setKeepAwake(next)
     } catch { /* ignore */ }
     setTogglingKeepAwake(false)

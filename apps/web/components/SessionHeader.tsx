@@ -175,7 +175,11 @@ export function SessionHeader({ session, descendantCount, parentPrompt, readOnly
     setTogglingKeepAwake(true)
     const next = !keepAwake
     try {
-      await apiFetch(`/api/sessions/${session.id}`, { method: 'PATCH', body: JSON.stringify({ keepAwake: next }) })
+      await apiFetch(`/api/sessions/${session.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keepAwake: next }),
+      })
       setKeepAwake(next)
     } catch { /* leave state as-is on failure */ }
     setTogglingKeepAwake(false)
