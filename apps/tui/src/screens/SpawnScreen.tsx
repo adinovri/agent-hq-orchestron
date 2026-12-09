@@ -11,7 +11,7 @@ interface Props {
   onStatus: (msg: string, isError?: boolean) => void
 }
 
-type Step = 'pick-project' | 'pick-model' | 'pick-effort' | 'pick-mode' | 'pick-tmux' | 'enter-prompt' | 'submitting'
+type Step = 'pick-project' | 'pick-model' | 'pick-effort' | 'pick-mode' | 'pick-tmux' | 'pick-keep-awake' | 'enter-prompt' | 'submitting'
 
 interface ProjectsResponse {
   projects: ProjectMetadata[]
@@ -38,16 +38,17 @@ const EFFORTS = [
   { label: 'max', value: 'max' },
 ]
 
-const STEPS: Step[] = ['pick-project', 'pick-model', 'pick-effort', 'pick-mode', 'pick-tmux', 'enter-prompt']
+const STEPS: Step[] = ['pick-project', 'pick-model', 'pick-effort', 'pick-mode', 'pick-tmux', 'pick-keep-awake', 'enter-prompt']
 
 function stepLabel(step: Step): string {
   switch (step) {
-    case 'pick-project': return '1/6  Project'
-    case 'pick-model': return '2/6  Model'
-    case 'pick-effort': return '3/6  Effort'
-    case 'pick-mode': return '4/6  Mode'
-    case 'pick-tmux': return '5/6  Run mode'
-    case 'enter-prompt': return '6/6  Prompt'
+    case 'pick-project': return '1/7  Project'
+    case 'pick-model': return '2/7  Model'
+    case 'pick-effort': return '3/7  Effort'
+    case 'pick-mode': return '4/7  Mode'
+    case 'pick-tmux': return '5/7  Run mode'
+    case 'pick-keep-awake': return '6/7  Keep awake'
+    case 'enter-prompt': return '7/7  Prompt'
     default: return ''
   }
 }
@@ -59,8 +60,9 @@ export function SpawnScreen({ config, onDone, onStatus }: Props) {
   const [effortCursor, setEffortCursor] = useState(0)
   const [modeCursor, setModeCursor] = useState(0) // 0=block, 1=edit-at-idle, 2=headless
   const [tmuxCursor, setTmuxCursor] = useState(0) // 0=tmux, 1=headless
+  const [keepAwakeCursor, setKeepAwakeCursor] = useState(0) // 0=off, 1=on
   const [prompt, setPrompt] = useState('')
-  const [keepAwake, setKeepAwake] = useState(false)
+  const keepAwake = keepAwakeCursor === 1
 
   const { data, error, loading } = useApi<ProjectsResponse>('/api/projects', config, 30000)
   const projects = data?.projects ?? []
@@ -133,11 +135,13 @@ export function SpawnScreen({ config, onDone, onStatus }: Props) {
           if (key.downArrow || input === 'j') setTmuxCursor((c) => Math.min(c + 1, 1))
           else if (key.upArrow || input === 'k') setTmuxCursor((c) => Math.max(c - 1, 0))
           else if (key.return) goNext()
+        } else if (step === 'pick-keep-awake') {
+          if (key.downArrow || input === 'j') setKeepAwakeCursor((c) => Math.min(c + 1, 1))
+          else if (key.upArrow || input === 'k') setKeepAwakeCursor((c) => Math.max(c - 1, 0))
+          else if (key.return) goNext()
         } else if (step === 'enter-prompt') {
           if (key.return && !key.shift) {
             submit()
-          } else if (input === 'K' && !key.ctrl && !key.meta) {
-            setKeepAwake((v) => !v)
           } else if (key.backspace || key.delete) {
             setPrompt((s) => s.slice(0, -1))
           } else if (input && !key.ctrl && !key.meta) {
@@ -145,7 +149,7 @@ export function SpawnScreen({ config, onDone, onStatus }: Props) {
           }
         }
       },
-      [step, projects.length, goBack, goNext, submit, keepAwake],
+      [step, projects.length, goBack, goNext, submit],
     ),
   )
 
@@ -257,6 +261,24 @@ export function SpawnScreen({ config, onDone, onStatus }: Props) {
         </Box>
       )}
 
+      {/* Step: pick-keep-awake */}
+      {step === 'pick-keep-awake' && (
+        <Box flexDirection="column" paddingX={1}>
+          <Text bold color="gray">Keep awake (prevent idle sweep):</Text>
+          {[
+            { label: 'off', desc: 'Session may sleep after the idle timeout (default)' },
+            { label: '🔒 on', desc: 'Padlock locked from spawn — never swept to sleeping' },
+          ].map((m, i) => (
+            <Box key={m.label} flexDirection="row">
+              <Text color={i === keepAwakeCursor ? 'cyan' : 'gray'}>
+                {i === keepAwakeCursor ? '▶ ' : '  '}{m.label.padEnd(10)}
+              </Text>
+              <Text color="gray" dimColor>{m.desc}</Text>
+            </Box>
+          ))}
+        </Box>
+      )}
+
       {/* Step: enter-prompt */}
       {step === 'enter-prompt' && (
         <Box flexDirection="column" paddingX={1}>
@@ -265,7 +287,7 @@ export function SpawnScreen({ config, onDone, onStatus }: Props) {
               <Text color="gray">Project: <Text color="cyan">{selectedProject.name}</Text></Text>
               {MODELS[modelCursor].value && <Text color="gray">Model: <Text color="cyan">{MODELS[modelCursor].label}</Text></Text>}
               {EFFORTS[effortCursor].value && <Text color="gray">Effort: <Text color="cyan">{EFFORTS[effortCursor].label}</Text></Text>}
-              <Text color="gray">Keep awake: <Text color={keepAwake ? 'cyan' : 'gray'}>{keepAwake ? '🔒 on' : 'off'}</Text><Text color="gray" dimColor>  (K to toggle)</Text></Text>
+              <Text color="gray">Keep awake: <Text color={keepAwake ? 'cyan' : 'gray'}>{keepAwake ? '🔒 on' : 'off'}</Text></Text>
             </Box>
           )}
           <Text bold color="gray">Initial prompt (Enter to spawn, Esc=back):</Text>
