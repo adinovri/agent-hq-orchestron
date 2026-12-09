@@ -434,6 +434,7 @@ export function sessionsPlugin(
             // (absent, "true", garbage) leaves it undefined so the project
             // default — and ultimately tmux — wins.
             useTmux: fields.useTmux === 'false' ? false : undefined,
+            keepAwake: fields.keepAwake === 'true' ? true : fields.keepAwake === 'false' ? false : undefined,
           }
         }
       } else {
@@ -443,7 +444,7 @@ export function sessionsPlugin(
       const body = SpawnSessionBodySchema.safeParse(parsedBody)
       if (!body.success) return reply.code(400).send({ error: body.error.flatten() })
 
-      const { projectId, prompt, template, vars, parentSessionId, detached } = body.data
+      const { projectId, prompt, template, vars, parentSessionId, detached, keepAwake } = body.data
 
       // Resolve project
       let project
@@ -548,6 +549,7 @@ export function sessionsPlugin(
         // headless request back to the project default. session-manager
         // applies the final `?? true`.
         useTmux: effectiveUseTmux,
+        keepAwake,
       })
 
       // Record delegation edge if parent session provided

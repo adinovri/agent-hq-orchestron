@@ -60,6 +60,7 @@ export function SpawnScreen({ config, onDone, onStatus }: Props) {
   const [modeCursor, setModeCursor] = useState(0) // 0=block, 1=edit-at-idle, 2=headless
   const [tmuxCursor, setTmuxCursor] = useState(0) // 0=tmux, 1=headless
   const [prompt, setPrompt] = useState('')
+  const [keepAwake, setKeepAwake] = useState(false)
 
   const { data, error, loading } = useApi<ProjectsResponse>('/api/projects', config, 30000)
   const projects = data?.projects ?? []
@@ -89,6 +90,7 @@ export function SpawnScreen({ config, onDone, onStatus }: Props) {
 
     // mode: 0=block, 1=edit-at-idle, 2=headless → maps to headless flag
     if (modeCursor === 2 || tmuxCursor === 1) body.useTmux = false
+    if (keepAwake) body.keepAwake = true
 
     try {
       await apiPost('/api/sessions', body, config)
@@ -134,6 +136,8 @@ export function SpawnScreen({ config, onDone, onStatus }: Props) {
         } else if (step === 'enter-prompt') {
           if (key.return && !key.shift) {
             submit()
+          } else if (input === 'K' && !key.ctrl && !key.meta) {
+            setKeepAwake((v) => !v)
           } else if (key.backspace || key.delete) {
             setPrompt((s) => s.slice(0, -1))
           } else if (input && !key.ctrl && !key.meta) {
@@ -141,7 +145,7 @@ export function SpawnScreen({ config, onDone, onStatus }: Props) {
           }
         }
       },
-      [step, projects.length, goBack, goNext, submit],
+      [step, projects.length, goBack, goNext, submit, keepAwake],
     ),
   )
 
@@ -261,6 +265,7 @@ export function SpawnScreen({ config, onDone, onStatus }: Props) {
               <Text color="gray">Project: <Text color="cyan">{selectedProject.name}</Text></Text>
               {MODELS[modelCursor].value && <Text color="gray">Model: <Text color="cyan">{MODELS[modelCursor].label}</Text></Text>}
               {EFFORTS[effortCursor].value && <Text color="gray">Effort: <Text color="cyan">{EFFORTS[effortCursor].label}</Text></Text>}
+              <Text color="gray">Keep awake: <Text color={keepAwake ? 'cyan' : 'gray'}>{keepAwake ? '🔒 on' : 'off'}</Text><Text color="gray" dimColor>  (K to toggle)</Text></Text>
             </Box>
           )}
           <Text bold color="gray">Initial prompt (Enter to spawn, Esc=back):</Text>

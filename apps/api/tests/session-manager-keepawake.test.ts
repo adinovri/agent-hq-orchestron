@@ -198,3 +198,73 @@ describe('busy poll skips keepAwake sessions', () => {
     expect(rec.status).toBe('busy')
   })
 })
+
+// ── spawn persists keepAwake ──────────────────────────────────────────────────
+
+describe('spawn persists keepAwake', () => {
+  it('sets keepAwake=true on the session record when passed in SpawnConfig', async () => {
+    const adapter = makeAdapter()
+    const mgr = makeManager(adapter)
+    const session = await mgr.spawn({
+      projectId: 'p1',
+      agentType: 'claude',
+      initialPrompt: 'hi',
+      workspace: tmpDir,
+      keepAwake: true,
+    })
+    expect(session.keepAwake).toBe(true)
+    expect(readSession(session.id).keepAwake).toBe(true)
+  })
+
+  it('defaults keepAwake to false when not passed', async () => {
+    const adapter = makeAdapter()
+    const mgr = makeManager(adapter)
+    const session = await mgr.spawn({
+      projectId: 'p1',
+      agentType: 'claude',
+      initialPrompt: 'hi',
+      workspace: tmpDir,
+    })
+    expect(session.keepAwake).toBe(false)
+  })
+})
+
+// ── clone inherits keepAwake from parent ──────────────────────────────────────
+
+describe('clone inherits keepAwake', () => {
+  it('fork of a keepAwake=true session also has keepAwake=true', async () => {
+    const adapter = makeAdapter()
+    const mgr = makeManager(adapter)
+
+    // Seed a terminal session with keepAwake=true and a mock jsonlPath on disk
+    const originalId = 'cccccccc-1111-0000-0000-000000000001'
+    const jsonlPath = path.join(tmpDir, 'mock-transcript.jsonl')
+    fs.writeFileSync(jsonlPath, '')
+    seedSession(originalId, { status: 'succeeded', keepAwake: true, jsonlPath })
+
+    const clone = await mgr.clone(
+      originalId,
+      { workspace: tmpDir, configDir: undefined },
+      undefined,
+    )
+    expect(clone.keepAwake).toBe(true)
+    expect(readSession(clone.id).keepAwake).toBe(true)
+  })
+
+  it('fork of a keepAwake=false session also has keepAwake=false', async () => {
+    const adapter = makeAdapter()
+    const mgr = makeManager(adapter)
+
+    const originalId = 'cccccccc-1111-0000-0000-000000000002'
+    const jsonlPath = path.join(tmpDir, 'mock-transcript2.jsonl')
+    fs.writeFileSync(jsonlPath, '')
+    seedSession(originalId, { status: 'succeeded', keepAwake: false, jsonlPath })
+
+    const clone = await mgr.clone(
+      originalId,
+      { workspace: tmpDir, configDir: undefined },
+      undefined,
+    )
+    expect(clone.keepAwake).toBe(false)
+  })
+})

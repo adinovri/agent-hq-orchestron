@@ -199,6 +199,21 @@ export function SessionDetail({ session, config, onBack, onStatus, onDiagnostics
     [busy, session.id, config, onStatus, reload],
   )
 
+  const doToggleKeepAwake = useCallback(async () => {
+    if (busy) return
+    const terminal: string[] = ['succeeded', 'failed', 'killed']
+    if (terminal.includes(session.status)) return
+    setBusy(true)
+    try {
+      await apiPatch(`/api/sessions/${session.id}`, { keepAwake: !session.keepAwake }, config)
+      onStatus(`Keep-awake ${!session.keepAwake ? 'on' : 'off'} for ${session.id.slice(0, 8)}`)
+    } catch (e) {
+      onStatus(String(e), true)
+    } finally {
+      setBusy(false)
+    }
+  }, [busy, session.id, session.status, session.keepAwake, config, onStatus])
+
   const doCopy = useCallback(async () => {
     const ok = await copyToClipboard(session.id)
     if (ok) {
@@ -264,9 +279,11 @@ export function SessionDetail({ session, config, onBack, onStatus, onDiagnostics
           onDiagnostics(session.id)
         } else if (input === 'D') {
           onDelegation(session.id)
+        } else if (input === 'l') {
+          doToggleKeepAwake()
         }
       },
-      [busy, modal, clipboardFallback, onBack, scrollDown, scrollUp, doLifecycle, doCopy, onDiagnostics, onDelegation, hasPendingAsk, onStatus, session.id],
+      [busy, modal, clipboardFallback, onBack, scrollDown, scrollUp, doLifecycle, doCopy, onDiagnostics, onDelegation, hasPendingAsk, onStatus, session.id, doToggleKeepAwake],
     ),
   )
 
@@ -291,6 +308,7 @@ export function SessionDetail({ session, config, onBack, onStatus, onDiagnostics
     'e=export',
     'y=copy-id',
     'M=edit-meta',
+    'l=keep-awake',
     'd=diag',
     'D=graph',
     'q=back',
@@ -305,6 +323,9 @@ export function SessionDetail({ session, config, onBack, onStatus, onDiagnostics
         <Text color={session.status === 'running' ? 'green' : session.status === 'needs_input' ? 'yellow' : 'gray'}>{session.status}</Text>
         {session.model && (
           <Text color="gray" dimColor>  {session.model}</Text>
+        )}
+        {session.keepAwake && (
+          <Text color="cyan">  🔒</Text>
         )}
         <Box flexGrow={1} />
       </Box>

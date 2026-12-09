@@ -204,6 +204,8 @@ export const SpawnSessionBodySchema = z.object({
   /** Omit to inherit the project default (which itself falls back to tmux).
    *  Explicit `false` spawns headless. */
   useTmux: z.boolean().optional(),
+  /** When true, the session is never swept to sleeping by the idle timer. */
+  keepAwake: z.boolean().optional(),
 })
 
 export const RegisterProjectBodySchema = z.object({

@@ -280,6 +280,8 @@ export interface SpawnConfig {
    *
    *  Unset disables structured output for the run. */
   outputSchemaPath?: string
+  /** When true, the session is never swept to sleeping by the idle timer. */
+  keepAwake?: boolean
 }
 
 export interface ResumeConfig {

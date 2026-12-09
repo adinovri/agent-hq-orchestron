@@ -39,6 +39,7 @@ export function SessionRow({ session, selected, width }: Props) {
         <Text color={color}>{status}</Text>
         {'  '}
         <Text color="cyan">{cost}</Text>
+        {session.keepAwake ? <Text color="cyan">  🔒</Text> : null}
       </Text>
     </Box>
   )

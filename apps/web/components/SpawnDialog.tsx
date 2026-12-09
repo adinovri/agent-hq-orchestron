@@ -80,6 +80,7 @@ export function SpawnDialog({ open, onClose, projects, templates, onSpawned }: P
   // into state via an effect — no cascading render, no stale value.
   // `?? true`: a project with no stored preference means tmux.
   const [useTmuxOverride, setUseTmuxOverride] = useState<boolean | null>(null)
+  const [keepAwake, setKeepAwake] = useState(false)
   const headlessEnabled = useHeadlessEnabled()
   const projectDefaultUseTmux = defaults.useTmux
   // With the global switch off, tmux is the only reachable value — force it
@@ -196,6 +197,7 @@ export function SpawnDialog({ open, onClose, projects, templates, onSpawned }: P
         useTmux: !headlessEnabled || useTmux === projectDefaultUseTmux
           ? undefined
           : useTmux,
+        keepAwake: keepAwake || undefined,
       }
       let res: Response
       if (attachments.length > 0) {
@@ -395,6 +397,24 @@ export function SpawnDialog({ open, onClose, projects, templates, onSpawned }: P
               </label>
             </div>
           )}
+
+          {/* Keep awake toggle */}
+          <div>
+            <label className="flex items-start gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={keepAwake}
+                onChange={(e) => setKeepAwake(e.target.checked)}
+                className="mt-0.5 w-4 h-4 rounded border-zinc-300 dark:border-zinc-700 accent-blue-600"
+              />
+              <span>
+                <span className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Keep awake</span>
+                <span className="block text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug">
+                  Prevent idle sweep after this session starts.
+                </span>
+              </span>
+            </label>
+          </div>
 
           {/* Attachments */}
           <div
