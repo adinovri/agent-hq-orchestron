@@ -148,6 +148,7 @@ export function registerSession(program: Command): void {
         { Project: s.projectId },
         { Status: colorStatus(s.status) },
         { Mode: (s.useTmux ?? true) ? 'tmux' : 'headless' },
+        { 'Keep awake': s.keepAwake ? pc.cyan('on') : pc.dim('off') },
         { Model: s.model ?? '—' },
         { Effort: s.effort ?? '—' },
         { Harness: s.claudeSessionUuid },
@@ -172,7 +173,8 @@ export function registerSession(program: Command): void {
         .option('--attachment <file>', 'File to attach to the first turn (repeatable)', collectRepeatable, [])
         .option('--agent <agent>', 'Agent type override')
         .option('--parent <sessionId>', 'Record this spawn as a child of another session')
-        .option('--detached', 'Spawn detached (no parent tracking)'),
+        .option('--detached', 'Spawn detached (no parent tracking)')
+        .option('--keep-awake', 'Prevent idle sweep for this session (padlock ON from the start)'),
     ),
     'spawn',
   ).action(
@@ -187,6 +189,7 @@ export function registerSession(program: Command): void {
           agent?: string
           parent?: string
           detached?: boolean
+          keepAwake?: boolean
         },
       ) => {
         assertEffort(opts.effort, 'spawn')
@@ -209,6 +212,7 @@ export function registerSession(program: Command): void {
           model: opts.model,
           effort: opts.effort,
           useTmux: resolveUseTmux(opts),
+          keepAwake: opts.keepAwake ? true : undefined,
         })
 
         let result: SessionMetadata & { coerced?: { reason?: string } }
@@ -360,14 +364,16 @@ export function registerSession(program: Command): void {
       .description('Edit model / effort / run mode on a resting session')
       .option('--model <model>', 'New model')
       .option('--effort <level>', effortHelp('metadata', { allowClear: true }))
-      .option('--use-tmux <bool>', 'true to run in tmux, false for headless'),
+      .option('--use-tmux <bool>', 'true to run in tmux, false for headless')
+      .option('--keep-awake <bool>', 'true to lock the padlock on, false to release (flippable from any state)'),
   ).action(
-    action(async (id: string, opts: CommonOpts & { model?: string; effort?: string; useTmux?: string }) => {
+    action(async (id: string, opts: CommonOpts & { model?: string; effort?: string; useTmux?: string; keepAwake?: string }) => {
       assertEffort(opts.effort, 'metadata', { allowClear: true })
       const useTmux = parseBoolFlag(opts.useTmux, '--use-tmux')
-      const body = compact({ model: opts.model, effort: opts.effort, useTmux })
+      const keepAwake = parseBoolFlag(opts.keepAwake, '--keep-awake')
+      const body = compact({ model: opts.model, effort: opts.effort, useTmux, keepAwake })
       if (Object.keys(body).length === 0) {
-        throw new Error('nothing to change — pass at least one of --model, --effort, --use-tmux')
+        throw new Error('nothing to change — pass at least one of --model, --effort, --use-tmux, --keep-awake')
       }
       const result = await apiRequest<SessionMetadata & { coerced?: { reason?: string } }>(
         opts,
@@ -379,7 +385,7 @@ export function registerSession(program: Command): void {
         { ...sessionEnvelope(result), changed: Object.keys(body), coerced: result.coerced ?? null },
         pc.green('Metadata updated: ') +
           result.id +
-          pc.dim(` model=${result.model ?? '—'} effort=${result.effort ?? '—'} mode=${(result.useTmux ?? true) ? 'tmux' : 'headless'}`) +
+          pc.dim(` model=${result.model ?? '—'} effort=${result.effort ?? '—'} mode=${(result.useTmux ?? true) ? 'tmux' : 'headless'} keep-awake=${result.keepAwake ? 'on' : 'off'}`) +
           coercionNote(result),
       )
     }),
