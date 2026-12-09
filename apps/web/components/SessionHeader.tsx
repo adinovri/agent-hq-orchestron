@@ -131,7 +131,7 @@ export function SessionHeader({ session, descendantCount, parentPrompt, readOnly
   const effortFromProject = !session.effort && !!projectDefaultEffort
   const effortFromHarness = !session.effort && !projectDefaultEffort && !!harnessDefaultEffort
   const active = isActive(session.status)
-  const canArchive = ['needs_input', 'idle', 'waiting', 'running', 'sleeping'].includes(session.status)
+  const canArchive = ['needs_input', 'idle', 'busy', 'waiting', 'running', 'sleeping'].includes(session.status)
   // Reopen + Fork are for truly-done sessions only.
   // - Sleeping is excluded from Reopen because the wake-on-input flow
   //   already spawns a fresh tmux transparently; Reopen would be redundant.
