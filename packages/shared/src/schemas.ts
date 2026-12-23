@@ -1,5 +1,8 @@
 import { z } from 'zod'
 
+// Ids use `z.guid()`, not `z.uuid()`: zod 4's `uuid` enforces the RFC version and
+// variant bits, which would turn a 404 for an unknown id into a 400.
+
 // ============================================================================
 // Adapters
 // ============================================================================
@@ -25,14 +28,14 @@ export const SessionStatusSchema = z.enum([
 ])
 
 export const SessionMetadataSchema = z.object({
-  id: z.string().uuid(),
-  projectId: z.string().uuid(),
+  id: z.guid(),
+  projectId: z.guid(),
   agentType: AgentTypeSchema,
   model: z.string().optional(),
   status: SessionStatusSchema,
-  parentSessionId: z.string().uuid().nullable(),
+  parentSessionId: z.guid().nullable(),
   detached: z.boolean().default(false),
-  claudeSessionUuid: z.string().uuid(),
+  claudeSessionUuid: z.guid(),
   tmuxName: z.string(),
   jsonlPath: z.string(),
   initialPrompt: z.string(),
@@ -66,7 +69,7 @@ export const SessionMetadataSchema = z.object({
     .nullable()
     .optional(),
   failureReason: z.string().optional(),
-  metadata: z.record(z.unknown()),
+  metadata: z.record(z.string(), z.unknown()),
   keepAwake: z.boolean().optional(),
 })
 
@@ -77,13 +80,13 @@ export const SessionMetadataSchema = z.object({
 export const AgentConfigSchema = z.object({
   adapter: AgentTypeSchema.optional(),
   model: z.string().optional(),
-  env: z.record(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
   extraArgs: z.array(z.string()).optional(),
   gitHost: z.enum(['gh', 'bb']).optional(),
 })
 
 export const ProjectMetadataSchema = z.object({
-  id: z.string().uuid(),
+  id: z.guid(),
   name: z.string().min(1),
   path: z.string().min(1),
   agentType: AgentTypeSchema,
@@ -94,7 +97,7 @@ export const ProjectMetadataSchema = z.object({
   tags: z.array(z.string()).optional(),
   agentConfig: AgentConfigSchema.optional(),
   createdAt: z.string().datetime(),
-  config: z.record(z.unknown()),
+  config: z.record(z.string(), z.unknown()),
 })
 
 // ============================================================================
@@ -102,8 +105,8 @@ export const ProjectMetadataSchema = z.object({
 // ============================================================================
 
 export const DelegationEdgeSchema = z.object({
-  parent: z.string().uuid(),
-  child: z.string().uuid(),
+  parent: z.guid(),
+  child: z.guid(),
   spawnPrompt: z.string().optional(),
   createdAt: z.string().datetime(),
 })
@@ -118,7 +121,7 @@ export const DelegationEdgesSchema = z.object({
 // ============================================================================
 
 export const SnapshotSchema = z.object({
-  sessionUuid: z.string().uuid(),
+  sessionUuid: z.guid(),
   prSource: z.string(), // e.g. "gh:pr:123" or "bb:pr:456"
   baseRef: z.string(),
   worktreePath: z.string(),
@@ -140,7 +143,7 @@ export const TemplateVariableSchema = z.object({
 export const TemplateFrontmatterSchema = z.object({
   name: z.string().min(1),
   description: z.string().optional(),
-  variables: z.record(TemplateVariableSchema).optional(),
+  variables: z.record(z.string(), TemplateVariableSchema).optional(),
 })
 
 // ============================================================================
@@ -159,7 +162,7 @@ export const HookInvocationSchema = z.object({
   id: z.string(),
   event: HookEventSchema,
   scriptPath: z.string(),
-  sessionUuid: z.string().uuid().optional(),
+  sessionUuid: z.guid().optional(),
   exitCode: z.number().int(),
   stderr: z.string(),
   durationMs: z.number().int(),
@@ -171,8 +174,8 @@ export const HookInvocationSchema = z.object({
 // ============================================================================
 
 export const MetricsRecordSchema = z.object({
-  sessionUuid: z.string().uuid(),
-  projectId: z.string().uuid(),
+  sessionUuid: z.guid(),
+  projectId: z.guid(),
   adapter: AgentTypeSchema,
   model: z.string().optional(),
   tokens: z.object({
@@ -191,12 +194,12 @@ export const MetricsRecordSchema = z.object({
 // ============================================================================
 
 export const SpawnSessionBodySchema = z.object({
-  projectId: z.string().uuid(),
+  projectId: z.guid(),
   agentType: AgentTypeSchema.optional(),
   prompt: z.string().min(1).optional(),
   template: z.string().optional(),
-  vars: z.record(z.union([z.string(), z.number(), z.boolean()])).optional(),
-  parentSessionId: z.string().uuid().optional(),
+  vars: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+  parentSessionId: z.guid().optional(),
   detached: z.boolean().optional(),
   snapshot: z.string().optional(), // e.g. "pr:123"
   model: z.string().optional(),
@@ -222,7 +225,7 @@ export const RegisterProjectBodySchema = z.object({
   group: z.string().nullable().optional(),
   tags: z.array(z.string()).optional(),
   agentConfig: AgentConfigSchema.optional(),
-  config: z.record(z.unknown()).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
 })
 
 /**
@@ -256,7 +259,7 @@ export const PatchProjectBodySchema = RegisterProjectBodySchema.partial().extend
 // ============================================================================
 
 export const WorktreeLedgerSchema = z.object({
-  sessionUuid: z.string().uuid(),
+  sessionUuid: z.guid(),
   worktreePath: z.string(),
   createdAt: z.string().datetime(),
 })
