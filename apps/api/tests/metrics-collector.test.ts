@@ -123,13 +123,38 @@ describe('cost derivation', () => {
     expect(cost).toBeCloseTo(18.0, 4)
   })
 
-  it('prices the 5.6 models at their published rates, not the generation tier', () => {
-    expect(getPricing('claude-opus-5-6')).toEqual({
-      inputPer1M: 4.0, outputPer1M: 20.0, cacheReadPer1M: 0.20, cacheCreationPer1M: 5.0,
-    })
-    expect(getPricing('claude-sonnet-5-6')).toEqual({
-      inputPer1M: 2.0, outputPer1M: 10.0, cacheReadPer1M: 0.10, cacheCreationPer1M: 2.5,
-    })
+  // [model, input, output, cache read, 5m write, 1h write] from the pricing page.
+  it.each([
+    ['claude-opus-5-6', 4, 20, 0.20, 5, 8],
+    ['claude-opus-5-5', 4, 20, 0.20, 5, 8],
+    ['claude-opus-5', 5, 25, 0.50, 6.25, 10],
+    ['claude-opus-4-8', 5, 25, 0.50, 6.25, 10],
+    ['claude-sonnet-5-6', 2, 10, 0.10, 2.5, 4],
+    ['claude-sonnet-5-5', 2, 10, 0.10, 2.5, 4],
+    ['claude-sonnet-5', 2, 10, 0.20, 2.5, 4],
+    ['claude-sonnet-4-6', 3, 15, 0.30, 3.75, 6],
+    ['claude-fable-5-2', 8, 40, 0.20, 10, 16],
+    ['claude-fable-5-1', 10, 50, 0.25, 12.5, 20],
+    ['claude-fable-5', 10, 50, 1.00, 12.5, 20],
+    ['claude-haiku-4-5', 1, 5, 0.10, 1.25, 2],
+  ])('prices %s at its published rates', (model, input, output, read, write5m, write1h) => {
+    const M = 1_000_000
+    expect(computeCost({ input: M, output: 0 }, model)).toBeCloseTo(input, 6)
+    expect(computeCost({ input: 0, output: M }, model)).toBeCloseTo(output, 6)
+    expect(computeCost({ input: 0, output: 0, cacheRead: M }, model)).toBeCloseTo(read, 6)
+    expect(computeCost({ input: 0, output: 0, cacheCreation: M }, model)).toBeCloseTo(write5m, 6)
+    expect(computeCost({ input: 0, output: 0, cacheCreation: M, cacheCreation1h: M }, model)).toBeCloseTo(write1h, 6)
+  })
+
+  it('switches Haiku 5.5 to the long-prompt card above 100K prompt tokens, cache included', () => {
+    const at = { input: 0, output: 1000, cacheRead: 100_000 }
+    expect(computeCost(at, 'claude-haiku-5-5')).toBeCloseTo(0.001 + 0.0005, 9)
+    expect(computeCost({ ...at, input: 1 }, 'claude-haiku-5-5')).toBeCloseTo(0.0000005 + 0.005 + 0.0025, 9)
+  })
+
+  it('resolves dated ids to their own version, not a shorter prefix', () => {
+    expect(getPricing('claude-opus-5-5-20260901')).toEqual(getPricing('claude-opus-5-5'))
+    expect(getPricing('claude-opus-4-8-20250514')).toEqual(getPricing('claude-opus-4-8'))
   })
 
   it('uses default pricing for unknown model', () => {

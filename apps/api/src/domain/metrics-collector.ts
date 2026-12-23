@@ -148,6 +148,8 @@ interface AssistantEventUsage {
   output_tokens?: number
   cache_read_input_tokens?: number
   cache_creation_input_tokens?: number
+  /** TTL breakdown of `cache_creation_input_tokens`; absent on older rollouts. */
+  cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }
 }
 interface AssistantEvent {
   type?: string
@@ -275,13 +277,14 @@ export function rollupSessionUsage(
     const output = u.output_tokens ?? 0
     const cacheRead = u.cache_read_input_tokens ?? 0
     const cacheCreation = u.cache_creation_input_tokens ?? 0
+    const cacheCreation1h = u.cache_creation?.ephemeral_1h_input_tokens ?? 0
 
     out.input += input
     out.output += output
     out.cacheRead += cacheRead
     out.cacheCreation += cacheCreation
     out.costUsd += computeCost(
-      { input, output, cacheRead, cacheCreation },
+      { input, output, cacheRead, cacheCreation, cacheCreation1h },
       evModel ?? fallbackModel,
     )
   }

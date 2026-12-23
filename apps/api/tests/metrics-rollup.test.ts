@@ -72,6 +72,22 @@ describe('rollupSessionUsage — NF9 dedup by message.id', () => {
     expect(r.output).toBe(400)
   })
 
+  it('bills 1-hour cache writes at the 1-hour rate and the rest at 5-minute', () => {
+    const ev = JSON.stringify({
+      type: 'assistant',
+      message: {
+        id: 'm1', model: 'claude-opus-5-5',
+        usage: {
+          cache_creation_input_tokens: 1_000_000,
+          cache_creation: { ephemeral_5m_input_tokens: 250_000, ephemeral_1h_input_tokens: 750_000 },
+        },
+      },
+    })
+    const r = rollupSessionUsage(ev, 'claude-opus-5-5', START)
+    expect(r.cacheCreation).toBe(1_000_000)
+    expect(r.costUsd).toBeCloseTo(0.25 * 5 + 0.75 * 8, 9)
+  })
+
   it('counts every row when the rows carry no message.id', () => {
     const raw = [
       row({ model: 'claude-haiku-4-5', input: 100, output: 200 }),

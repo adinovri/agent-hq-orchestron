@@ -2,55 +2,57 @@ export interface ModelPricing {
   inputPer1M: number
   outputPer1M: number
   cacheReadPer1M?: number
+  /** 5-minute cache write. */
   cacheCreationPer1M?: number
+  /** 1-hour cache write — the TTL Claude Code uses for nearly every write. */
+  cacheCreation1hPer1M?: number
+  /** Rate card for requests whose prompt (input + cache reads + cache writes)
+   *  is longer than `aboveTokens`; replaces every rate for that request. */
+  longPrompt?: { aboveTokens: number; pricing: ModelPricing }
 }
 
-// Standard tier rates used for models whose exact per-token pricing we
-// haven't verified yet — same-generation successors inherit the tier
-// pricing so cost tracking stays reasonable until we confirm and split
-// them out.
-const SONNET_TIER: ModelPricing = { inputPer1M: 3.0, outputPer1M: 15.0, cacheReadPer1M: 0.30, cacheCreationPer1M: 3.75 }
-const OPUS_TIER:   ModelPricing = { inputPer1M: 15.0, outputPer1M: 75.0, cacheReadPer1M: 1.50, cacheCreationPer1M: 18.75 }
-const HAIKU_TIER:  ModelPricing = { inputPer1M: 0.80, outputPer1M: 4.0,  cacheReadPer1M: 0.08, cacheCreationPer1M: 1.0 }
+/** Cache writes follow one rule on every Claude model: 1.25x input for the
+ *  5-minute TTL, 2x input for 1 hour. Cache reads do not, so they are explicit. */
+function rates(input: number, output: number, cacheRead: number): ModelPricing {
+  return {
+    inputPer1M: input,
+    outputPer1M: output,
+    cacheReadPer1M: cacheRead,
+    cacheCreationPer1M: input * 1.25,
+    cacheCreation1hPer1M: input * 2,
+  }
+}
 
-// Published first-party API rates (checked 2026-12-23); cache creation is the
-// 5-minute write rate, 1.25x input.
-const OPUS_5_6:   ModelPricing = { inputPer1M: 4.0, outputPer1M: 20.0, cacheReadPer1M: 0.20, cacheCreationPer1M: 5.0 }
-const SONNET_5_6: ModelPricing = { inputPer1M: 2.0, outputPer1M: 10.0, cacheReadPer1M: 0.10, cacheCreationPer1M: 2.5 }
-
+// Published first-party API rates, USD per 1M tokens, checked 2026-12-23:
+// https://platform.claude.com/docs/en/about-claude/pricing
+//
+// Dated ids resolve by prefix in declaration order, so a longer id must come
+// before the shorter one it starts with (`claude-opus-5-5` before `claude-opus-5`).
 const PRICING: Record<string, ModelPricing> = {
   // Claude 5 family
-  'claude-opus-5-6':  OPUS_5_6,
-  'claude-opus-5-5':  OPUS_TIER,
-  'claude-opus-5':    OPUS_TIER,
-  'claude-sonnet-5-6': SONNET_5_6,
-  'claude-sonnet-5-5': SONNET_TIER,
-  'claude-sonnet-5':  SONNET_TIER,
-  'claude-fable-5-1': HAIKU_TIER,    // Fable = fast-tier (best guess until confirmed)
-  'claude-fable-5':   HAIKU_TIER,
+  'claude-opus-5-6':   rates(4, 20, 0.20),
+  'claude-opus-5-5':   rates(4, 20, 0.20),
+  'claude-opus-5':     rates(5, 25, 0.50),
+  'claude-sonnet-5-6': rates(2, 10, 0.10),
+  'claude-sonnet-5-5': rates(2, 10, 0.10),
+  'claude-sonnet-5':   rates(2, 10, 0.20),
+  'claude-fable-5-2':  rates(8, 40, 0.20),
+  'claude-fable-5-1':  rates(10, 50, 0.25),
+  'claude-fable-5':    rates(10, 50, 1.00),
+  'claude-haiku-5-5':  {
+    ...rates(0.10, 0.50, 0.01),
+    longPrompt: { aboveTokens: 100_000, pricing: rates(0.50, 2.50, 0.05) },
+  },
   // Prior generation
-  'claude-opus-4-8':  OPUS_TIER,
-  'claude-sonnet-4-6': SONNET_TIER,
-  'claude-haiku-4-5': HAIKU_TIER,
-  // Legacy aliases
-  'claude-sonnet': {
-    inputPer1M: 3.0,
-    outputPer1M: 15.0,
-    cacheReadPer1M: 0.30,
-    cacheCreationPer1M: 3.75,
-  },
-  'claude-opus': {
-    inputPer1M: 15.0,
-    outputPer1M: 75.0,
-    cacheReadPer1M: 1.50,
-    cacheCreationPer1M: 18.75,
-  },
-  'claude-haiku': {
-    inputPer1M: 0.80,
-    outputPer1M: 4.0,
-    cacheReadPer1M: 0.08,
-    cacheCreationPer1M: 1.0,
-  },
+  'claude-opus-4-8':   rates(5, 25, 0.50),
+  'claude-opus-4-7':   rates(5, 25, 0.50),
+  'claude-opus-4-6':   rates(5, 25, 0.50),
+  'claude-sonnet-4-6': rates(3, 15, 0.30),
+  'claude-haiku-4-5':  rates(1, 5, 0.10),
+  // Legacy aliases — catch older ids by prefix
+  'claude-sonnet':     rates(3, 15, 0.30),
+  'claude-opus':       rates(15, 75, 1.50),
+  'claude-haiku':      rates(0.80, 4, 0.08),
 }
 
 const DEFAULT_PRICING: ModelPricing = {
@@ -72,18 +74,38 @@ export function getPricing(model: string | undefined): ModelPricing {
   return DEFAULT_PRICING
 }
 
+/**
+ * Cost in USD. `cacheCreation` is the total cache-write count; `cacheCreation1h`
+ * is the part of it written with the 1-hour TTL (the rest is billed as 5-minute).
+ *
+ * Call this per request: `longPrompt` tiers are decided by one request's prompt
+ * size, so feeding it a session total would pick the wrong tier.
+ */
 export function computeCost(
-  tokens: { input: number; output: number; cacheRead?: number; cacheCreation?: number },
+  tokens: {
+    input: number
+    output: number
+    cacheRead?: number
+    cacheCreation?: number
+    cacheCreation1h?: number
+  },
   model: string | undefined,
 ): number {
-  const p = getPricing(model)
-  const inputCost = (tokens.input / 1_000_000) * p.inputPer1M
-  const outputCost = (tokens.output / 1_000_000) * p.outputPer1M
-  const cacheReadCost = tokens.cacheRead && p.cacheReadPer1M
-    ? (tokens.cacheRead / 1_000_000) * p.cacheReadPer1M
-    : 0
-  const cacheCreationCost = tokens.cacheCreation && p.cacheCreationPer1M
-    ? (tokens.cacheCreation / 1_000_000) * p.cacheCreationPer1M
-    : 0
-  return inputCost + outputCost + cacheReadCost + cacheCreationCost
+  const cacheRead = tokens.cacheRead ?? 0
+  const cacheCreation = tokens.cacheCreation ?? 0
+  const write1h = Math.min(tokens.cacheCreation1h ?? 0, cacheCreation)
+  const write5m = cacheCreation - write1h
+
+  let p = getPricing(model)
+  if (p.longPrompt && tokens.input + cacheRead + cacheCreation > p.longPrompt.aboveTokens) {
+    p = p.longPrompt.pricing
+  }
+
+  return (
+    tokens.input * p.inputPer1M +
+    tokens.output * p.outputPer1M +
+    cacheRead * (p.cacheReadPer1M ?? 0) +
+    write5m * (p.cacheCreationPer1M ?? 0) +
+    write1h * (p.cacheCreation1hPer1M ?? p.cacheCreationPer1M ?? 0)
+  ) / 1_000_000
 }
