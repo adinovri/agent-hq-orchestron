@@ -13,10 +13,17 @@ const SONNET_TIER: ModelPricing = { inputPer1M: 3.0, outputPer1M: 15.0, cacheRea
 const OPUS_TIER:   ModelPricing = { inputPer1M: 15.0, outputPer1M: 75.0, cacheReadPer1M: 1.50, cacheCreationPer1M: 18.75 }
 const HAIKU_TIER:  ModelPricing = { inputPer1M: 0.80, outputPer1M: 4.0,  cacheReadPer1M: 0.08, cacheCreationPer1M: 1.0 }
 
+// Published first-party API rates (checked 2026-12-23); cache creation is the
+// 5-minute write rate, 1.25x input.
+const OPUS_5_6:   ModelPricing = { inputPer1M: 4.0, outputPer1M: 20.0, cacheReadPer1M: 0.20, cacheCreationPer1M: 5.0 }
+const SONNET_5_6: ModelPricing = { inputPer1M: 2.0, outputPer1M: 10.0, cacheReadPer1M: 0.10, cacheCreationPer1M: 2.5 }
+
 const PRICING: Record<string, ModelPricing> = {
   // Claude 5 family
+  'claude-opus-5-6':  OPUS_5_6,
   'claude-opus-5-5':  OPUS_TIER,
   'claude-opus-5':    OPUS_TIER,
+  'claude-sonnet-5-6': SONNET_5_6,
   'claude-sonnet-5-5': SONNET_TIER,
   'claude-sonnet-5':  SONNET_TIER,
   'claude-fable-5-1': HAIKU_TIER,    // Fable = fast-tier (best guess until confirmed)

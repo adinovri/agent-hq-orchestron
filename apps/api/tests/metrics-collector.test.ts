@@ -123,6 +123,15 @@ describe('cost derivation', () => {
     expect(cost).toBeCloseTo(18.0, 4)
   })
 
+  it('prices the 5.6 models at their published rates, not the generation tier', () => {
+    expect(getPricing('claude-opus-5-6')).toEqual({
+      inputPer1M: 4.0, outputPer1M: 20.0, cacheReadPer1M: 0.20, cacheCreationPer1M: 5.0,
+    })
+    expect(getPricing('claude-sonnet-5-6')).toEqual({
+      inputPer1M: 2.0, outputPer1M: 10.0, cacheReadPer1M: 0.10, cacheCreationPer1M: 2.5,
+    })
+  })
+
   it('uses default pricing for unknown model', () => {
     const pricing = getPricing('unknown-model-xyz')
     expect(pricing.inputPer1M).toBe(3.0)

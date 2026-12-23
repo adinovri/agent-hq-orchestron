@@ -7,9 +7,11 @@ export interface ModelOption {
 
 /** Claude model catalog (Claude 5 + prior generation). */
 export const CLAUDE_MODELS: ModelOption[] = [
-  { value: 'claude-opus-5-5', label: 'Opus 5.5 (most capable)' },
+  { value: 'claude-opus-5-6', label: 'Opus 5.6 (most capable)' },
+  { value: 'claude-opus-5-5', label: 'Opus 5.5' },
   { value: 'claude-opus-5', label: 'Opus 5' },
-  { value: 'claude-sonnet-5-5', label: 'Sonnet 5.5 (balanced)' },
+  { value: 'claude-sonnet-5-6', label: 'Sonnet 5.6 (balanced)' },
+  { value: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
   { value: 'claude-sonnet-5', label: 'Sonnet 5' },
   { value: 'claude-fable-5-1', label: 'Fable 5.1 (fast experimental)' },
   { value: 'claude-fable-5', label: 'Fable 5' },
