@@ -40,13 +40,13 @@ async function fetchTranscript(
   opts: CommonOpts,
   uuid: string,
 ): Promise<TranscriptEntry[]> {
-  const data = await apiRequest<TranscriptResponse>(opts, `/api/sessions/${uuid}/transcript`)
+  const data = await apiRequest<TranscriptResponse>(opts, `/api/sessions/${encodeURIComponent(uuid)}/transcript`)
   return data.entries ?? []
 }
 
 async function fetchStatus(opts: CommonOpts, uuid: string): Promise<string | null> {
   try {
-    const data = await apiRequest<SessionResponse>(opts, `/api/sessions/${uuid}`)
+    const data = await apiRequest<SessionResponse>(opts, `/api/sessions/${encodeURIComponent(uuid)}`)
     return data.status ?? null
   } catch {
     return null

@@ -1774,6 +1774,11 @@ orchestron session spawn --project "$PID" --template daily-report --var env=stg
 orchestron session spawn --project "$PID" --prompt "…" \
   --attachment ./design.png --attachment ./notes.md
 
+# Name it, then use the name wherever $ID appears below
+orchestron session spawn --project "$PID" --prompt "…" --name tax-report
+orchestron session send tax-report --prompt "next turn"
+orchestron session rename tax-report taxes-2026
+
 # Drive
 orchestron session send "$ID" --prompt "next turn"
 orchestron session answer "$ID" --choice 2            # tmux selector modal
@@ -1801,6 +1806,30 @@ orchestron session list --project "$PID" --status idle
 orchestron session get "$ID" --json
 orchestron session logs "$ID"
 ```
+
+##### Session names
+
+`--name` works on `spawn`, `fork`, `adopt` and `import`; `rename` names a
+session that has none or changes the name it has. From then on the name
+stands in for the id in every session command, and in every API route that
+carries a session id.
+
+- **Characters.** A letter first, then letters, digits, `-` and `_`, 2 to 48
+  characters. Spaces become dashes. `adopt`, `import` and anything shaped
+  like an id are refused.
+- **Matching.** Case, spaces, `-` and `_` make no difference: `Tax Report`
+  finds `tax-report`. The whole name has to match — part of one never does.
+- **Uniqueness.** A name is used once per Orchestron instance. It stays with
+  its session after an archive, a rename or a deleted record, so another
+  session can never take it over; a session may go back to a name it had
+  before. A name that is taken comes back as HTTP 409 with the owner's id.
+  The list of used names is `session-names.json` in the data directory.
+- **When.** A rename is refused while a turn is running. Forks and imports
+  start unnamed unless you pass `--name`; `respawn` and `reopen` keep the name.
+- **More than one machine.** Set `instanceLabel` (see
+  [DEPLOY.md](DEPLOY.md)) and every new name gets it in front: on a host
+  labelled `vps`, `--name report` creates `vps-report`. On that host you can
+  still say just `report`.
 
 `session answer` is the one command that does real work of its own.
 A session can be waiting in two unrelated ways — a **selector modal**

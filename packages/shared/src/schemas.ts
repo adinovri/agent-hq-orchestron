@@ -29,6 +29,7 @@ export const SessionStatusSchema = z.enum([
 
 export const SessionMetadataSchema = z.object({
   id: z.guid(),
+  name: z.string().optional(),
   projectId: z.guid(),
   agentType: AgentTypeSchema,
   model: z.string().optional(),
@@ -199,7 +200,10 @@ export const SpawnSessionBodySchema = z.object({
   prompt: z.string().min(1).optional(),
   template: z.string().optional(),
   vars: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
-  parentSessionId: z.guid().optional(),
+  /** Id or name of the parent. */
+  parentSessionId: z.string().min(1).optional(),
+  /** Rules live in session-name.ts; the manager enforces them. */
+  name: z.string().optional(),
   detached: z.boolean().optional(),
   snapshot: z.string().optional(), // e.g. "pr:123"
   model: z.string().optional(),

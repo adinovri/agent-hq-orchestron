@@ -2,6 +2,7 @@ import os from 'node:os'
 import path from 'node:path'
 import fs from 'node:fs'
 import { z } from 'zod'
+import { INSTANCE_LABEL_RE } from './session-name.js'
 
 /**
  * Runtime config for orchestron API server.
@@ -79,6 +80,11 @@ export const ConfigSchema = z.object({
    *  wants this off. Headless then behaves as it did in Phase 1 — minus the
    *  ability to raise an inquiry. */
   headlessStructuredOutput: z.boolean().default(DEFAULT_HEADLESS_STRUCTURED_OUTPUT),
+  /** Short name of this machine, put in front of every session name:
+   *  `vps` turns `--name report` into `vps-report`. Names are unique per
+   *  instance only, so this is what keeps two machines' sessions apart where
+   *  they are listed together. Unset means no prefix. */
+  instanceLabel: z.string().regex(INSTANCE_LABEL_RE, 'letters and digits only, starting with a letter, at most 16').optional(),
 })
 
 export type Config = z.infer<typeof ConfigSchema>
@@ -364,6 +370,7 @@ function envOverrides(env: NodeJS.ProcessEnv): Partial<Config> {
   if (env.ORCHESTRON_MAX_CONCURRENT) out.maxConcurrent = Number(env.ORCHESTRON_MAX_CONCURRENT)
   if (env.ORCHESTRON_IDLE_TIMEOUT_MS) out.idleTimeoutMs = Number(env.ORCHESTRON_IDLE_TIMEOUT_MS)
   if (env.ORCHESTRON_REMOTE_TOKEN) out.remoteToken = env.ORCHESTRON_REMOTE_TOKEN
+  if (env.ORCHESTRON_INSTANCE_LABEL) out.instanceLabel = env.ORCHESTRON_INSTANCE_LABEL
   if (env.ORCHESTRON_LOG_LEVEL) {
     out.logLevel = env.ORCHESTRON_LOG_LEVEL as Config['logLevel']
   }
