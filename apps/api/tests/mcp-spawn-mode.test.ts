@@ -27,6 +27,8 @@ interface Stub {
   url: string
   /** Bodies POSTed to /api/sessions, in order. */
   spawns: Record<string, unknown>[]
+  /** Every request, as `METHOD /path`. */
+  requests: string[]
   close(): Promise<void>
 }
 
@@ -36,8 +38,10 @@ async function startStub(opts: {
   spawnResponse?: (body: Record<string, unknown>) => Record<string, unknown>
 } = {}): Promise<Stub> {
   const spawns: Record<string, unknown>[] = []
+  const requests: string[] = []
   const server = http.createServer((req, res) => {
     let raw = ''
+    requests.push(`${req.method} ${req.url}`)
     req.on('data', (c) => { raw += c })
     req.on('end', () => {
       const send = (code: number, body: unknown) => {
@@ -64,6 +68,7 @@ async function startStub(opts: {
   return {
     url: `http://127.0.0.1:${addr.port}`,
     spawns,
+    requests,
     close: () => new Promise<void>((r) => server.close(() => r())),
   }
 }
@@ -75,6 +80,7 @@ let stub: Stub | null = null
 async function callSpawn(
   args: Record<string, unknown>,
   env: Record<string, string>,
+  tool = 'spawn_session',
 ): Promise<Record<string, unknown>> {
   child = spawn(process.execPath, [MCP_ENTRY], {
     env: { ...process.env, ORCHESTRON_API_URL: stub!.url, ...env },
@@ -102,7 +108,7 @@ async function callSpawn(
   })
   proc.stdin.write(JSON.stringify({
     jsonrpc: '2.0', id: 1, method: 'tools/call',
-    params: { name: 'spawn_session', arguments: args },
+    params: { name: tool, arguments: args },
   }) + '\n')
   return done
 }
@@ -269,5 +275,33 @@ describe('spawn_session — the result', () => {
       { ORCHESTRON_SESSION_ID: PARENT_ID },
     )
     expect(out).not.toHaveProperty('coerced')
+  })
+})
+
+describe('session names', () => {
+  it('names a child, and returns the name as stored', async () => {
+    stub = await startStub({ spawnResponse: () => ({ id: 'child-uuid', status: 'spawning', name: 'laptop-tax-report' }) })
+    const out = await callSpawn({ projectId: OTHER_PROJECT, initialPrompt: 'go', name: 'tax report' }, {})
+    expect(stub.spawns[0]).toMatchObject({ name: 'tax report' })
+    expect(out['name']).toBe('laptop-tax-report')
+  })
+
+  it('sends no name when none was given', async () => {
+    stub = await startStub()
+    const out = await callSpawn({ projectId: OTHER_PROJECT, initialPrompt: 'go' }, {})
+    expect(stub.spawns[0]).not.toHaveProperty('name')
+    expect(out).not.toHaveProperty('name')
+  })
+
+  it('takes a name where a session id goes', async () => {
+    stub = await startStub({ parent: { projectId: PARENT_PROJECT } })
+    await callSpawn({ sessionId: 'tax report' }, {}, 'get_status')
+    expect(stub.requests).toEqual(['GET /api/sessions/tax%20report'])
+  })
+
+  it('offers no way to switch Remote Control on', async () => {
+    stub = await startStub()
+    await callSpawn({ projectId: OTHER_PROJECT, initialPrompt: 'go', name: 'x1', remoteControl: true }, {})
+    expect(stub.spawns[0]).not.toHaveProperty('remoteControl')
   })
 })

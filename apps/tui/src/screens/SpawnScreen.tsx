@@ -11,7 +11,7 @@ interface Props {
   onStatus: (msg: string, isError?: boolean) => void
 }
 
-type Step = 'pick-project' | 'pick-model' | 'pick-effort' | 'pick-mode' | 'pick-tmux' | 'pick-keep-awake' | 'enter-prompt' | 'submitting'
+type Step = 'pick-project' | 'pick-model' | 'pick-effort' | 'pick-mode' | 'pick-tmux' | 'pick-keep-awake' | 'enter-name' | 'enter-prompt' | 'submitting'
 
 interface ProjectsResponse {
   projects: ProjectMetadata[]
@@ -40,17 +40,18 @@ const EFFORTS = [
   { label: 'max', value: 'max' },
 ]
 
-const STEPS: Step[] = ['pick-project', 'pick-model', 'pick-effort', 'pick-mode', 'pick-tmux', 'pick-keep-awake', 'enter-prompt']
+const STEPS: Step[] = ['pick-project', 'pick-model', 'pick-effort', 'pick-mode', 'pick-tmux', 'pick-keep-awake', 'enter-name', 'enter-prompt']
 
 function stepLabel(step: Step): string {
   switch (step) {
-    case 'pick-project': return '1/7  Project'
-    case 'pick-model': return '2/7  Model'
-    case 'pick-effort': return '3/7  Effort'
-    case 'pick-mode': return '4/7  Mode'
-    case 'pick-tmux': return '5/7  Run mode'
-    case 'pick-keep-awake': return '6/7  Keep awake'
-    case 'enter-prompt': return '7/7  Prompt'
+    case 'pick-project': return '1/8  Project'
+    case 'pick-model': return '2/8  Model'
+    case 'pick-effort': return '3/8  Effort'
+    case 'pick-mode': return '4/8  Mode'
+    case 'pick-tmux': return '5/8  Run mode'
+    case 'pick-keep-awake': return '6/8  Keep awake'
+    case 'enter-name': return '7/8  Name'
+    case 'enter-prompt': return '8/8  Prompt'
     default: return ''
   }
 }
@@ -63,6 +64,7 @@ export function SpawnScreen({ config, onDone, onStatus }: Props) {
   const [modeCursor, setModeCursor] = useState(0) // 0=block, 1=edit-at-idle, 2=headless
   const [tmuxCursor, setTmuxCursor] = useState(0) // 0=tmux, 1=headless
   const [keepAwakeCursor, setKeepAwakeCursor] = useState(0) // 0=off, 1=on
+  const [name, setName] = useState('')
   const [prompt, setPrompt] = useState('')
   const keepAwake = keepAwakeCursor === 1
 
@@ -95,16 +97,19 @@ export function SpawnScreen({ config, onDone, onStatus }: Props) {
     // mode: 0=block, 1=edit-at-idle, 2=headless → maps to headless flag
     if (modeCursor === 2 || tmuxCursor === 1) body.useTmux = false
     if (keepAwake) body.keepAwake = true
+    if (name.trim()) body.name = name.trim()
 
     try {
       await apiPost('/api/sessions', body, config)
       onStatus(`Spawned session in "${project.name}"`)
       onDone()
     } catch (e) {
-      onStatus(String(e), true)
-      setStep('enter-prompt')
+      const msg = String(e)
+      onStatus(msg, true)
+      // Refused over the name: back to where it can be changed.
+      setStep(/session name/i.test(msg) ? 'enter-name' : 'enter-prompt')
     }
-  }, [projects, projectCursor, modelCursor, effortCursor, modeCursor, tmuxCursor, prompt, config, onStatus, onDone])
+  }, [projects, projectCursor, modelCursor, effortCursor, modeCursor, tmuxCursor, keepAwake, name, prompt, config, onStatus, onDone])
 
   useInput(
     useCallback(
@@ -141,6 +146,10 @@ export function SpawnScreen({ config, onDone, onStatus }: Props) {
           if (key.downArrow || input === 'j') setKeepAwakeCursor((c) => Math.min(c + 1, 1))
           else if (key.upArrow || input === 'k') setKeepAwakeCursor((c) => Math.max(c - 1, 0))
           else if (key.return) goNext()
+        } else if (step === 'enter-name') {
+          if (key.return) goNext()
+          else if (key.backspace || key.delete) setName((s) => s.slice(0, -1))
+          else if (input && !key.ctrl && !key.meta) setName((s) => s + input)
         } else if (step === 'enter-prompt') {
           if (key.return && !key.shift) {
             submit()
@@ -281,6 +290,17 @@ export function SpawnScreen({ config, onDone, onStatus }: Props) {
         </Box>
       )}
 
+      {/* Step: enter-name */}
+      {step === 'enter-name' && (
+        <Box flexDirection="column" paddingX={1}>
+          <Text bold color="gray">Session name (optional, Enter=next):</Text>
+          <Box borderStyle="round" paddingX={1} borderColor="cyan" marginTop={1}>
+            <Text color={name ? 'white' : 'gray'}>{name || '(no name)'}█</Text>
+          </Box>
+          <Text color="gray" dimColor>Unique for good: no other session can have it later. Spaces become dashes.</Text>
+        </Box>
+      )}
+
       {/* Step: enter-prompt */}
       {step === 'enter-prompt' && (
         <Box flexDirection="column" paddingX={1}>
@@ -289,6 +309,7 @@ export function SpawnScreen({ config, onDone, onStatus }: Props) {
               <Text color="gray">Project: <Text color="cyan">{selectedProject.name}</Text></Text>
               {MODELS[modelCursor].value && <Text color="gray">Model: <Text color="cyan">{MODELS[modelCursor].label}</Text></Text>}
               {EFFORTS[effortCursor].value && <Text color="gray">Effort: <Text color="cyan">{EFFORTS[effortCursor].label}</Text></Text>}
+              {name.trim() && <Text color="gray">Name: <Text color="cyan">{name.trim()}</Text></Text>}
               <Text color="gray">Keep awake: <Text color={keepAwake ? 'cyan' : 'gray'}>{keepAwake ? '🔒 on' : 'off'}</Text></Text>
             </Box>
           )}

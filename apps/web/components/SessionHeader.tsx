@@ -5,21 +5,24 @@ import { Button } from '@/components/ui/button'
 import { StatusPill } from '@/components/StatusPill'
 import { isActive } from '@/lib/status'
 import { formatRelative, formatDuration } from '@/lib/time'
-import { X, Check, GitBranch, ChevronDown, ChevronUp, Play, GitFork, RotateCcw, Copy, ClipboardCheck, Trash2, Download, Loader2, Pencil, Zap, Lock, Unlock } from 'lucide-react'
+import { X, Check, GitBranch, ChevronDown, ChevronUp, Play, GitFork, RotateCcw, Copy, ClipboardCheck, Trash2, Download, Loader2, Pencil, Zap, Lock, Unlock, Radio } from 'lucide-react'
+import { RemoteControlButton } from '@/components/RemoteControlButton'
+import { remoteChip } from '@/lib/remote-control'
+import { useRemoteStatus } from '@/lib/use-remote-control'
 import { useState } from 'react'
 import { implicitDefaultModel, implicitDefaultEffort } from '@/lib/models'
 import { apiFetch } from '@/lib/fetcher'
 import { useHeadlessBadgeVisible, useIdleTimeoutMs } from '@/lib/server-config'
 import { useIdleChip } from '@/lib/use-idle-chip'
 import { buildSessionDetailSections } from '@/lib/session-details'
+import { parentTooltip, sessionLabel } from '@/lib/session-title'
 
 interface Props {
   session: SessionMetadata
   descendantCount?: number
-  /** Prompt preview of the parent session (first N chars of its
-   *  initialPrompt). Rendered as hover title on the parent chip so
-   *  the user has context without leaving the page. */
-  parentPrompt?: string
+  /** The parent's record, for its name on the parent chip and its prompt in
+   *  the chip's hover title. */
+  parent?: SessionMetadata
   readOnly?: boolean
   onKill: () => void
   onArchive?: () => void
@@ -121,7 +124,7 @@ function ExportButton({ sessionId }: { sessionId: string }) {
   )
 }
 
-export function SessionHeader({ session, descendantCount, parentPrompt, readOnly, onKill, onArchive, onReopen, onClone, onRespawn, onDeleteRecord, onEditMetadata, killing, archiving, reopening, cloning, respawning, deletingRecord, projectName, projectPath, projectDefaultModel, projectDefaultEffort }: Props) {
+export function SessionHeader({ session, descendantCount, parent, readOnly, onKill, onArchive, onReopen, onClone, onRespawn, onDeleteRecord, onEditMetadata, killing, archiving, reopening, cloning, respawning, deletingRecord, projectName, projectPath, projectDefaultModel, projectDefaultEffort }: Props) {
   const harnessDefaultModel = implicitDefaultModel(session.agentType)
   const harnessDefaultEffort = implicitDefaultEffort(session.agentType)
   const effectiveModel = session.model ?? projectDefaultModel ?? harnessDefaultModel
@@ -167,6 +170,7 @@ export function SessionHeader({ session, descendantCount, parentPrompt, readOnly
   // Respawn always available on terminal — doesn't need the old JSONL.
   const canRespawn = isTerminal
   const [expanded, setExpanded] = useState(false)
+  const remote = remoteChip(useRemoteStatus(session)?.state)
   const [keepAwake, setKeepAwake] = useState(session.keepAwake ?? false)
   const [togglingKeepAwake, setTogglingKeepAwake] = useState(false)
 
@@ -195,6 +199,12 @@ export function SessionHeader({ session, descendantCount, parentPrompt, readOnly
       <div className="px-3 sm:px-4 py-3">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
+            {session.name && (
+              <h1 className="mb-1 text-lg font-semibold leading-tight text-zinc-900 dark:text-zinc-100 break-words">
+                {session.name}
+                <CopyButton value={session.name} label="session name" />
+              </h1>
+            )}
             <div className="flex items-center gap-2 flex-wrap">
               <StatusPill status={session.status} />
               {projectName && (
@@ -284,6 +294,15 @@ export function SessionHeader({ session, descendantCount, parentPrompt, readOnly
                   idle {idleChip.idleMin}m
                 </span>
               )}
+              {remote && (
+                <span
+                  className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded font-mono bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300"
+                  title={remote.title}
+                >
+                  <Radio className="w-3 h-3" />
+                  {remote.label}
+                </span>
+              )}
               {descendantCount != null && descendantCount > 0 && (
                 <span
                   className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300"
@@ -297,14 +316,10 @@ export function SessionHeader({ session, descendantCount, parentPrompt, readOnly
                 <a
                   href={`/session/${session.parentSessionId}`}
                   className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded font-mono bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700 transition"
-                  title={
-                    parentPrompt
-                      ? `Child of parent session ${session.parentSessionId} — "${parentPrompt}"`
-                      : `Child of parent session ${session.parentSessionId}`
-                  }
+                  title={parentTooltip(session.parentSessionId, parent)}
                 >
                   <GitBranch className="w-3 h-3 rotate-180" />
-                  parent: {session.parentSessionId.slice(0, 8)}
+                  parent: {sessionLabel(parent ?? { id: session.parentSessionId })}
                 </a>
               )}
             </div>
@@ -335,6 +350,7 @@ export function SessionHeader({ session, descendantCount, parentPrompt, readOnly
                   {keepAwake ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
                 </Button>
               )}
+              <RemoteControlButton session={session} />
               {canReopen && onReopen && (
                 <Button
                   variant="ghost"

@@ -73,7 +73,7 @@ export default function SessionDetailPage({ params }: PageProps) {
   const projectName = currentProject?.name
   const projectPath = currentProject?.path
 
-  // Resolve parent's prompt preview for the parent-chip hover title.
+  // The parent's record, for its name and prompt on the parent chip.
   // Cheap lookup — sessions list is already fetched by the dashboard's
   // long-poll cache, so hitting the same query key here just replays it.
   const { data: allSessions = [] } = useQuery<SessionMetadata[]>({
@@ -84,8 +84,8 @@ export default function SessionDetailPage({ params }: PageProps) {
     },
     enabled: !!session?.parentSessionId,
   })
-  const parentPrompt = session?.parentSessionId
-    ? (allSessions.find((s) => s.id === session.parentSessionId)?.initialPrompt ?? '').trim().slice(0, 100)
+  const parent = session?.parentSessionId
+    ? allSessions.find((s) => s.id === session.parentSessionId)
     : undefined
 
   // The grace window that keeps the answered inquiry card on screen needs its
@@ -302,7 +302,7 @@ export default function SessionDetailPage({ params }: PageProps) {
       <SessionHeader
         session={session}
         descendantCount={descendantCount}
-        parentPrompt={parentPrompt || undefined}
+        parent={parent}
         readOnly={readOnly}
         onKill={() => { setKillError(null); setKillOpen(true) }}
         onArchive={() => {

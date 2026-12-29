@@ -15,6 +15,8 @@ const STATUS_COLOR: Record<string, string> = {
   killed: 'gray',
 }
 
+const NAME_WIDTH = 28
+
 interface Props {
   session: SessionMetadata
   selected: boolean
@@ -24,7 +26,8 @@ interface Props {
 export function SessionRow({ session, selected, width }: Props) {
   const color = STATUS_COLOR[session.status] ?? 'white'
   const id = session.id.slice(0, 8)
-  const name = session.tmuxName.slice(0, 20).padEnd(20)
+  const label = session.name ?? session.tmuxName
+  const name = (label.length > NAME_WIDTH ? `${label.slice(0, NAME_WIDTH - 1)}…` : label).padEnd(NAME_WIDTH)
   const status = session.status.padEnd(10)
   const cost = session.costUsd != null ? `$${session.costUsd.toFixed(4)}` : '—'
 
@@ -40,6 +43,7 @@ export function SessionRow({ session, selected, width }: Props) {
         {'  '}
         <Text color="cyan">{cost}</Text>
         {session.keepAwake ? <Text color="cyan">  🔒</Text> : null}
+        {session.remoteControl ? <Text color="green">  remote</Text> : null}
       </Text>
     </Box>
   )

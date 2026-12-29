@@ -25,6 +25,10 @@ export interface HealthDetail {
   /** Auto-sleep threshold in force on this server. Absent on servers older
    *  than the field — callers fall back to the schema default, and say so. */
   idleTimeoutMs?: number
+  /** Prefix the server puts on session names, e.g. `laptop`. */
+  instanceLabel?: string | null
+  /** Whether sessions may be given Remote Control. Off by default. */
+  enableRemoteControl?: boolean
 }
 
 /** Shares the `['health']` query key with the Settings page so the dialogs
@@ -68,6 +72,12 @@ export function useIdleTimeoutMs(): number {
 export function useHeadlessEnabled(): boolean {
   const { data } = useHealthDetail()
   return data?.enableHeadlessMode ?? true
+}
+
+/** Off until the server says otherwise: this one opens a session to the
+ *  outside, so there is nothing to offer on a guess. */
+export function useRemoteControlEnabled(): boolean {
+  return useHealthDetail().data?.enableRemoteControl ?? false
 }
 
 /**

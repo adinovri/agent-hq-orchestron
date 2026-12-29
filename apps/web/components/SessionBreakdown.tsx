@@ -61,7 +61,7 @@ export function SessionBreakdown({ data, sessions = [] }: Props) {
                 <td className="py-2 px-3 min-w-[240px]">
                   <Link href={`/session/${r.sessionId}`} className="block hover:underline">
                     <div className="text-sm text-zinc-800 dark:text-zinc-200 truncate max-w-md">
-                      {s?.initialPrompt || <span className="italic text-zinc-400">no prompt</span>}
+                      {s?.name || s?.initialPrompt || <span className="italic text-zinc-400">no prompt</span>}
                     </div>
                     <div className="text-[10px] text-zinc-400 font-mono mt-0.5">
                       {r.sessionId.slice(0, 12)}

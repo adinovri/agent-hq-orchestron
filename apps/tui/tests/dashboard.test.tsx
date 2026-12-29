@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render } from 'ink-testing-library'
 import type { SessionMetadata } from '@agent-hq-orchestron/shared'
 import { Dashboard } from '../src/screens/Dashboard.js'
+import { SessionDetail } from '../src/screens/SessionDetail.js'
 import type { ApiConfig } from '../src/hooks/useApi.js'
 
 const MOCK_SESSIONS: SessionMetadata[] = [
@@ -126,5 +127,66 @@ describe('Dashboard', () => {
     )
 
     expect(lastFrame()).toContain('No sessions')
+  })
+})
+
+describe('session names', () => {
+  const named = { ...MOCK_SESSIONS[0]!, name: 'vps-tax-report', remoteControl: true }
+  const press = async (stdin: { write(s: string): void }, keys: string) => {
+    for (const k of keys) { stdin.write(k); await new Promise((r) => setTimeout(r, 5)) }
+  }
+
+  it('shows the name in place of the tmux name, and finds a session by it', async () => {
+    const { lastFrame, stdin } = render(
+      <Dashboard
+        sessions={[named, MOCK_SESSIONS[1]!]}
+        config={config}
+        onOpen={noop}
+        onNew={noop}
+        onQuit={noop}
+        onStatus={noop}
+        commandMode={false}
+        setCommandMode={noop}
+      />,
+    )
+    expect(lastFrame()).toContain('vps-tax-report')
+    expect(lastFrame()).toContain('remote')
+    expect(lastFrame()).not.toContain('session-alpha')
+    await new Promise((r) => setTimeout(r, 20))
+    await press(stdin, '/tax report')
+    await vi.waitFor(() => expect(lastFrame()).not.toContain('session-beta'))
+    expect(lastFrame()).toContain('vps-tax-report')
+  })
+
+  it('shows the name on the detail screen, and flips Remote Control with c', async () => {
+    const calls: Array<{ method?: string; body?: string }> = []
+    const onStatus = vi.fn()
+    vi.stubGlobal('fetch', vi.fn(async (_: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH') {
+        calls.push({ method: init.method, body: init.body as string })
+        return new Response(JSON.stringify({ error: 'Remote Control is turned off on this Orchestron.' }), { status: 409 })
+      }
+      return new Response(JSON.stringify({ entries: [] }), { headers: { 'content-type': 'application/json' } })
+    }))
+    try {
+      const { lastFrame, stdin, unmount } = render(
+        <SessionDetail
+          session={{ ...named, remoteControl: false }}
+          config={config}
+          onBack={noop}
+          onStatus={onStatus}
+          onDiagnostics={noop}
+          onDelegation={noop}
+        />,
+      )
+      expect(lastFrame()).toContain('vps-tax-report')
+      await new Promise((r) => setTimeout(r, 20))
+      await press(stdin, 'c')
+      await vi.waitFor(() => expect(onStatus).toHaveBeenCalledWith(expect.stringContaining('turned off on this Orchestron'), true))
+      expect(calls).toEqual([{ method: 'PATCH', body: '{"remoteControl":true}' }])
+      unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

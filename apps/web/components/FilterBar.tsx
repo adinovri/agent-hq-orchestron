@@ -49,7 +49,7 @@ export function FilterBar({ filters, projects, allTags, onChange }: Props) {
       <div className="flex-1 min-w-[180px]">
         <input
           type="text"
-          placeholder="Search prompt / UUID…"
+          placeholder="Search name / prompt / UUID…"
           value={filters.search}
           onChange={(e) => onChange({ search: e.target.value })}
           className="w-full h-9 px-3 rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-sm focus:outline-none focus:ring-2 focus:ring-zinc-400"

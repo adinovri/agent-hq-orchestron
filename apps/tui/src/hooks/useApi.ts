@@ -75,6 +75,13 @@ export function useApi<T>(
   return { data, error, loading, reconnecting, reload }
 }
 
+/** The status line plus the server's reason, when it gave one. */
+async function refused(res: Response): Promise<Error> {
+  const body = await res.json().catch(() => null) as { error?: unknown; message?: unknown } | null
+  const reason = [body?.message, body?.error].find((v) => typeof v === 'string' && v !== '')
+  return new Error(reason ? `HTTP ${res.status}: ${reason}` : `HTTP ${res.status}`)
+}
+
 export async function apiPost<T>(
   path: string,
   body: unknown,
@@ -85,7 +92,7 @@ export async function apiPost<T>(
     headers: getHeaders(config.token),
     body: JSON.stringify(body),
   })
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  if (!res.ok) throw await refused(res)
   return res.json() as Promise<T>
 }
 
@@ -107,7 +114,7 @@ export async function apiPatch<T>(
     headers: getHeaders(config.token),
     body: JSON.stringify(body),
   })
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  if (!res.ok) throw await refused(res)
   return res.json() as Promise<T>
 }
 

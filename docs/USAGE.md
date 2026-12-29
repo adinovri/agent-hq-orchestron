@@ -230,6 +230,8 @@ away without crowding the header on mobile. The dialog:
   override), and the effective default model + effort with a
   `(project)` / `(harness)` source tag so it's clear where each
   default came from.
+- **Name** — optional. Becomes the session's title, and stands in for its id
+  in the CLI. See [Session names](#session-names) for the rules.
 - **Template** — optional prompt template.
 - **Model + effort** — per-session override; blank falls back to
   project default. The "Default" row in each dropdown labels the exact
@@ -242,6 +244,8 @@ away without crowding the header on mobile. The dialog:
   checkbox starts on the project's default and the helper text under it
   spells out what each mode gives up; see
   [Headless mode](#headless-mode-no-tmux).
+- **Remote Control** — shown when the server allows it, for a Claude session
+  in tmux. Needs a name. See [Remote Control](#remote-control).
 - **Attachments** — drag/drop files (or paperclip button, or paste
   images). Saved to `/tmp/orchestron/uploads/pending/<hex>/` with
   `0600` perms and appended to the prompt as `Attached files:`.
@@ -479,13 +483,16 @@ Bundles carry conversation state, not credentials.
 
 ### Session detail page
 
+The session's name is the title of the page, with a copy button, and of its
+card on the dashboard. A session without one starts at the chips.
+
 Header shows: status pill, project chip (blue), harness chip (violet
 uppercase — `CLAUDE` / `CODEX` / `OPENCODE`), model, effort, and (when
 applicable) two delegation chips:
 
 - **`⑃ N`** on parent sessions — count of direct children, hover
   shows detail + points to menu Graph for the tree view
-- **`⑃ parent: <8-char>`** on child sessions — links to the parent's
+- **`⑃ parent: <name>`** (or its 8-char id) on child sessions — links to the parent's
   detail page; hover title shows a preview of the parent's initialPrompt
 
 Same chips appear on dashboard SessionCards so the tree structure is
@@ -498,6 +505,8 @@ Action buttons (based on state):
 | ▶ Play (green) | **Reopen** — resume with same context, same claude-session-uuid | terminal states (`succeeded`, `killed`, `failed`) |
 | Fork (blue) | **Clone** — spawn a new session inheriting this conversation | always |
 | ↻ Rotate (orange) | **Respawn** — fresh session with same prompt, new harness UUID | terminal states |
+| 🔒 Padlock | **Keep awake** — on or off | not terminal |
+| Radio waves | **Remote Control** — on (green) or off; see [Remote Control](#remote-control) | not terminal, Claude in tmux, and the server allows it |
 | ✓ Check (green) | **Archive** — mark succeeded, kill tmux | active states |
 | ↓ Download (sky) | **Export bundle** — auth-aware fetch + Save-File on `.jsonl` / `.tar.gz` | session has a `claudeSessionUuid` |
 | ✕ X (red) | **Kill** — SIGKILL tmux + mark killed | active states |
@@ -1452,8 +1461,8 @@ pre-baked, then passes `--mcp-config <path>` to `claude`.
 
 | Tool | Purpose |
 |---|---|
-| `spawn_session` | Spawn a child session (project, agent, model, effort, run mode per-call — all independent from caller) |
-| `send_input` | Queue a user turn into any session by uuid |
+| `spawn_session` | Spawn a child session (project, name, agent, model, effort, run mode per-call — all independent from caller) |
+| `send_input` | Queue a user turn into any session by uuid or [name](#session-names) — as in every tool that takes a `sessionId` |
 | `get_status` | Read a session's current metadata |
 | `read_transcript` | Read entries with offset+limit |
 | `wait_for_idle` | Poll (3s interval) until session reaches idle / needs_input / terminal, up to timeoutSec |
@@ -1831,6 +1840,9 @@ carries a session id.
   in the input box, Orchestron leaves the pane alone, `rename` reports
   `renamePending`, and Claude gets the name at the next reopen. Codex has no
   equivalent, so there the name lives in Orchestron only.
+- **In the dashboard and the TUI.** The name is the session's title in the
+  list and on its own page, and search finds it. You can give one when you
+  spawn a session there; renaming is a CLI command.
 - **When.** A rename is refused while a turn is running. Forks and imports
   start unnamed unless you pass `--name`; `respawn` and `reopen` keep the name.
 - **More than one machine.** Set `instanceLabel` (see
@@ -1850,20 +1862,26 @@ orchestron session metadata tax-report --remote-control true    # or false
 orchestron session connect tax-report --json                    # open it if need be, and wait
 ```
 
+In the dashboard it is the button beside the keep-awake padlock, on the card
+and on the session page, and a checkbox in the spawn dialog. The session page
+also shows how the connection is doing. In the TUI, press `c` on a session.
+
 | | On | Off |
 |---|---|---|
 | Who can prompt it | Orchestron, claude.ai, the Claude app, your other Claude sessions | Orchestron only |
 | Sleep on idle | Never sleeps | As before, following its keep-awake switch |
-| Flipped mid-turn | Takes effect when the turn ends | Same. To cut it off now, `session interrupt` first |
+| Flipped mid-turn, or while commands still run in the background | Takes effect when they are done | Same. To cut it off now, `session archive` it |
 | Flipped while asleep or finished | Takes effect when the session is opened | Same |
 
 It stays on until you switch it off or archive the session.
 
 **Before you turn it on.** Set `"enableRemoteControl": true` in
 `~/.orchestron/config.json` and restart the API. Then think about who that lets
-in: Orchestron runs Claude with permission prompts off, so anyone signed in to
-your claude.ai account, and any of your other Claude sessions, can run commands
-on this machine through a session that has it on. The conversation is also
+in: Orchestron asks Claude to run without permission prompts, so anyone signed
+in to your claude.ai account, and any of your other Claude sessions, can run
+commands on this machine through a session that has it on. An organization's
+policy can turn that mode off; Claude then runs in another one, where it may
+refuse some of what you ask. The conversation is also
 stored by Anthropic while it is connected. Agents can't switch it on through
 the MCP tools.
 
@@ -1877,7 +1895,11 @@ says what to run.
 
 - Claude takes the setting when it starts, so flipping the switch on an open
   session restarts Claude on the same conversation. Anyone attached to the old
-  tmux window is dropped, and commands left running in the background stop.
+  tmux window is dropped.
+- That restart would also stop commands running in the background, such as a
+  dev server, so the switch waits for them (it looks once a minute) and the
+  session says `pending`. To go ahead without waiting, `session archive` it
+  and then `session connect` it, which opens the same conversation again.
 - `session connect` refuses when someone switched Remote Control off, so an
   agent using it can't undo your choice.
 - `connect` reports `connected`, or `unknown` when Claude is open but its
@@ -2126,9 +2148,9 @@ nine real state machine states. Controls:
 
 | Key | Action |
 |---|---|
-| `/` | Filter bar (substring match on agent, status, project) |
+| `/` | Filter bar (substring match on name, agent, status, project; start of the id) |
 | `g` | Toggle grouped-by-status view |
-| `n` | Open SpawnWizard (6-step: project → model → effort → mode → tmux → prompt) |
+| `n` | Open SpawnWizard (8-step: project → model → effort → mode → tmux → keep awake → name → prompt) |
 | `A` | Open AdoptWizard (project + UUID input + 5-layer validation) |
 | `I` | Open ImportWizard (file path → format detect → preview → confirm) |
 | `S` | Schedules screen |
@@ -2167,6 +2189,8 @@ polls every 3 s. Entries are styled by role:
 | `e` | Export — opens path input dialog, writes bundle to disk |
 | `y` | Copy session UUID to clipboard (clipboardy with OS fallback) |
 | `M` | Metadata edit — MetadataEditWizard (3 steps: model → effort → confirm) |
+| `l` | Keep awake on or off |
+| `c` | [Remote Control](#remote-control) on or off |
 | `d` | Open Diagnostics panel |
 | `D` | Open Delegation graph (ASCII tree) |
 | `i` | Composer mode: Enter = newline, Ctrl+Enter = submit turn |
@@ -2179,9 +2203,9 @@ highlight, Enter to submit. The answer posts to
 
 #### Top-level screens
 
-**SpawnWizard** (`n` from dashboard) — 6-step guided form: pick project,
+**SpawnWizard** (`n` from dashboard) — 8-step guided form: pick project,
 choose model, choose effort, pick mode (tmux / headless / follow
-project), toggle useTmux, enter prompt. Confirmation preview before
+project), toggle useTmux, toggle keep awake, enter a name, enter prompt. Confirmation preview before
 submit.
 
 **AdoptWizard** (`A`) — paste a harness UUID and pick a project; a

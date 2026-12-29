@@ -14,24 +14,12 @@ import { ImportSessionDialog } from '@/components/ImportSessionDialog'
 import { SpawnActionsMenu } from '@/components/SpawnActionsMenu'
 import { SessionListSkeleton } from '@/components/Skeleton'
 import { fetchJson, apiFetch } from '@/lib/fetcher'
+import { matchesSearch } from '@/lib/session-title'
 import { noticeMutationError } from '@/lib/notice'
 import { throwIfNotOk, mutationErrorMessage } from '@/lib/api-error'
 import type { SessionMetadata, ProjectMetadata } from '@agent-hq-orchestron/shared'
 import { Plus, Rocket, Inbox, Rows3, FolderTree } from 'lucide-react'
 import { useRouter } from 'next/navigation'
-
-function fuzzyMatch(haystack: string, needle: string): boolean {
-  if (!needle) return true
-  const h = haystack.toLowerCase()
-  const n = needle.toLowerCase()
-  let hi = 0
-  for (let ni = 0; ni < n.length; ni++) {
-    hi = h.indexOf(n[ni], hi)
-    if (hi === -1) return false
-    hi++
-  }
-  return true
-}
 
 const DEFAULT_FILTERS: FilterState = {
   search: '', statuses: [], project: '', tags: [], from: '', to: '',
@@ -117,11 +105,7 @@ export default function DashboardPage() {
       if (filters.project && s.projectId !== filters.project) return false
       if (filters.from && s.startedAt < filters.from) return false
       if (filters.to && s.startedAt > filters.to + 'T23:59:59') return false
-      if (filters.search) {
-        const match = fuzzyMatch(s.initialPrompt ?? '', filters.search) ||
-          fuzzyMatch(s.id, filters.search)
-        if (!match) return false
-      }
+      if (filters.search && !matchesSearch(s, filters.search)) return false
       return true
     })
   }, [sessions, filters])

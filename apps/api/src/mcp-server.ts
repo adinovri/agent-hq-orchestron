@@ -106,6 +106,9 @@ interface ToolDef {
   handler: (args: Record<string, unknown>) => Promise<unknown>
 }
 
+const SESSION_REF = { type: 'string', description: 'Session id, or its name' }
+const ref = (v: unknown) => encodeURIComponent(String(v ?? ''))
+
 const TOOLS: ToolDef[] = [
   {
     name: 'list_projects',
@@ -119,7 +122,7 @@ const TOOLS: ToolDef[] = [
     name: 'list_sessions',
     description:
       'List all sessions across every project. Optionally filter by projectId or status. ' +
-      'Returns metadata (id, projectId, agentType, model, effort, status, parentSessionId). ' +
+      'Returns metadata (id, name, projectId, agentType, model, effort, status, parentSessionId). ' +
       'Use this to discover peer sessions to talk to via send_input.',
     inputSchema: {
       type: 'object',
@@ -152,6 +155,13 @@ const TOOLS: ToolDef[] = [
       properties: {
         projectId: { type: 'string', description: 'Project uuid — use list_projects to discover' },
         initialPrompt: { type: 'string', description: 'Prompt to send after spawn' },
+        name: {
+          type: 'string',
+          description:
+            'Unique name for the child, usable wherever a sessionId is. Letters, digits, - and _; ' +
+            'starts with a letter. A name is never free again once used, so the call fails if any ' +
+            'session has had it. The result has the name as stored, which may carry a prefix.',
+        },
         agentType: {
           type: 'string',
           enum: ['claude', 'codex', 'opencode'],
@@ -194,6 +204,7 @@ const TOOLS: ToolDef[] = [
       }
       if (args['model']) body['model'] = args['model']
       if (args['effort']) body['effort'] = args['effort']
+      if (args['name']) body['name'] = args['name']
       if (PARENT_SESSION_ID) body['parentSessionId'] = PARENT_SESSION_ID
 
       // Run mode. An explicit boolean is the caller's decision and goes
@@ -219,6 +230,7 @@ const TOOLS: ToolDef[] = [
       // tmux should be told, not left to infer it from behaviour.
       const session = await api<{
         id: string
+        name?: string
         status: string
         useTmux?: boolean
         coerced?: { reason: string }
@@ -226,6 +238,7 @@ const TOOLS: ToolDef[] = [
       if (session.coerced) log(`spawn_session: ${session.coerced.reason}, child ${session.id} runs in tmux`)
       return {
         sessionId: session.id,
+        ...(session.name ? { name: session.name } : {}),
         status: session.status,
         // `?? true` — a record with no field is a tmux session.
         useTmux: session.useTmux ?? true,
@@ -243,7 +256,7 @@ const TOOLS: ToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        sessionId: { type: 'string' },
+        sessionId: SESSION_REF,
         text: { type: 'string' },
       },
       required: ['sessionId', 'text'],
@@ -252,7 +265,7 @@ const TOOLS: ToolDef[] = [
       // API /input schema is `{ prompt }`, not `{ text }`. Same field-name
       // mismatch as spawn_session — MCP arg key `text` is nice for the
       // LLM, but map to `prompt` here.
-      await api('POST', `/api/sessions/${args['sessionId']}/input`, { prompt: args['text'] })
+      await api('POST', `/api/sessions/${ref(args['sessionId'])}/input`, { prompt: args['text'] })
       return { ok: true }
     },
   },
@@ -261,10 +274,10 @@ const TOOLS: ToolDef[] = [
     description: 'Get the current metadata of a session (status, model, effort, timestamps).',
     inputSchema: {
       type: 'object',
-      properties: { sessionId: { type: 'string' } },
+      properties: { sessionId: SESSION_REF },
       required: ['sessionId'],
     },
-    handler: async (args) => api('GET', `/api/sessions/${args['sessionId']}`),
+    handler: async (args) => api('GET', `/api/sessions/${ref(args['sessionId'])}`),
   },
   {
     name: 'read_transcript',
@@ -274,14 +287,14 @@ const TOOLS: ToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        sessionId: { type: 'string' },
+        sessionId: SESSION_REF,
         offset: { type: 'number', description: 'Skip this many entries (default 0)' },
         limit: { type: 'number', description: 'Max entries to return (default 50)' },
       },
       required: ['sessionId'],
     },
     handler: async (args) => {
-      const t = await api<{ entries: unknown[] }>('GET', `/api/sessions/${args['sessionId']}/transcript`)
+      const t = await api<{ entries: unknown[] }>('GET', `/api/sessions/${ref(args['sessionId'])}/transcript`)
       const offset = Number(args['offset'] ?? 0)
       const limit = Number(args['limit'] ?? 50)
       const slice = (t.entries ?? []).slice(offset, offset + limit)
@@ -296,7 +309,7 @@ const TOOLS: ToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        sessionId: { type: 'string' },
+        sessionId: SESSION_REF,
         timeoutSec: { type: 'number', default: 300, description: 'Max seconds to wait (default 300)' },
       },
       required: ['sessionId'],
@@ -307,7 +320,7 @@ const TOOLS: ToolDef[] = [
       const DONE = new Set(['idle', 'needs_input', 'sleeping', 'succeeded', 'failed', 'killed'])
       let last: { status: string } | undefined
       while (Date.now() < deadline) {
-        last = await api<{ status: string }>('GET', `/api/sessions/${args['sessionId']}`)
+        last = await api<{ status: string }>('GET', `/api/sessions/${ref(args['sessionId'])}`)
         if (DONE.has(last.status)) return { status: last.status, timedOut: false }
         await new Promise((r) => setTimeout(r, 3000))
       }
