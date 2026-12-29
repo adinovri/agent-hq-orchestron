@@ -319,7 +319,7 @@ describe('SessionManager — headless lifecycle', () => {
     const mgr = new SessionManager({ dataDir: tmpDir, maxConcurrent: 3, idleTimeoutMs: 1 }, registry)
     const s = await mgr.spawn({ ...baseSpawn, useTmux: false })
     releaseExit()
-    await waitForRecord(mgr, s.id, (r) => r.status === 'idle', 'idle')
+    // Not waiting for `idle` first: at 1ms it can come and go between two polls.
     await waitForRecord(mgr, s.id, (r) => r.status === 'sleeping', 'symbolic sleeping')
     expect(adapter.kill).not.toHaveBeenCalled()
   })
