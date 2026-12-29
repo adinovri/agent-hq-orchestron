@@ -73,11 +73,16 @@ function inputText(pane: string): string | null {
   return top === undefined || bottom === undefined ? null : squash(lines.slice(top + 1, bottom).join('')).replace(/^❯/, '')
 }
 
-/** Whether that is (the visible part of) a prompt. A long one may be folded. */
+/** How the input line shows part of a long prompt. */
+const FOLDED_RE = /\[Pastedtext#\d+(?:\+\d+lines)?\]/g
+
+/** Whether that is (the visible part of) a prompt. */
 function isFrom(prompt: string, input: string): boolean {
   const whole = squash(prompt)
-  return input.split(/\[Pastedtext#\d+(?:\+\d+lines)?\]/).every((part) => whole.includes(part))
+  return input.split(FOLDED_RE).every((part) => whole.includes(part))
 }
+
+const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 /** Claude Code's one-time question before Remote Control is used on a machine.
  *  Both options have to be there as options: the words alone may just as well
@@ -721,6 +726,9 @@ export class ClaudeAdapter implements AgentAdapter {
   /** Tail of the typing queue per pane. Two writers at once would mix their
    *  text into one line. */
   private readonly typing = new Map<string, Promise<unknown>>()
+  /** The last few prompts typed per pane. Claude's transcript only has them
+   *  once its prompt hooks are done. */
+  private readonly typed = new Map<string, string[]>()
 
   private whileTyping<T>(pane: string, fn: () => Promise<T>): Promise<T> {
     const run = (this.typing.get(pane) ?? Promise.resolve()).then(fn, fn)
@@ -775,34 +783,49 @@ export class ClaudeAdapter implements AgentAdapter {
     return await tmux.capturePane(handle.tmuxName) !== before
   }
 
-  async interrupt(handle: TmuxHandle, prompt: string | null): Promise<void> {
+  async interrupt(handle: TmuxHandle, prompt: string | null, goesOn: boolean): Promise<void> {
     await this.whileTyping(handle.tmuxName, async () => {
-      const look = async () => inputText(await tmux.capturePane(handle.tmuxName))
-      const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
-      const before = await look()
+      const prompts = [...this.typed.get(handle.tmuxName) ?? [], ...prompt ? [prompt] : []]
+      const look = () => tmux.capturePane(handle.tmuxName)
+      const pane = await look()
+      const before = inputText(pane)
       await tmux.sendKeys(handle.tmuxName, 'Escape')
-      if (!prompt) return
 
-      // Before it has answered anything, Claude takes the prompt back and puts
-      // it on the input line, unless someone is writing there.
-      const putBack = (now: string | null): now is string => !!now && now !== before && isFrom(prompt, now)
-      const within = async (ms: number, done: (now: string | null) => boolean) => {
+      // Before it has written anything, Claude takes the prompt back and puts
+      // it on the input line, behind what someone is writing there. Otherwise
+      // it says that it was interrupted, or just comes to rest.
+      const rest = (now: string | null) => (now && before && now.startsWith(before) ? now.slice(before.length) : now)
+      const putBack = (now: string | null) => !!now && now !== before && prompts.some((p) => isFrom(p, rest(now)!))
+      const within = async (ms: number, done: (pane: string) => boolean, atRest = 1_000) => {
         const deadline = Date.now() + ms
         let now = await look()
-        while (!done(now) && Date.now() < deadline) {
+        let since = Date.now()
+        while (!done(now) && Date.now() < deadline && (now === pane || Date.now() - since < atRest)) {
           await pause(100)
-          now = await look()
+          const next = await look()
+          if (next !== now) since = Date.now()
+          now = next
         }
-        return now
+        return inputText(now)
       }
-      let now = await within(1_000, putBack)
-      // Esc twice clears the line, and keeps it in the history. On an empty
-      // line it would open a dialog, so only press while the text is there.
-      for (let i = 0; i < 3 && putBack(now); i++) {
-        await tmux.sendKeys(handle.tmuxName, 'Escape')
-        await pause(100)
-        await tmux.sendKeys(handle.tmuxName, 'Escape')
-        now = await within(1_000, (text) => !putBack(text))
+      const cuts = (text: string) => text.split('Interrupted ·').length
+      let now = await within(6_000, (text) => putBack(inputText(text)) || cuts(text) > cuts(pane))
+
+      for (let i = 0; i < 100 && putBack(now); i++) {
+        const last = now
+        if (goesOn || rest(now) !== now) {
+          // Esc would stop the next turn, or clear what someone is writing.
+          // The spaces don't count here, so this is never too many.
+          await tmux.backspace(handle.tmuxName, rest(now)!.replace(FOLDED_RE, 'x').length)
+        } else {
+          // Twice clears the line and keeps it in the history. On an empty one
+          // it would open a dialog, so only while the text is there.
+          await tmux.sendKeys(handle.tmuxName, 'Escape')
+          await pause(100)
+          await tmux.sendKeys(handle.tmuxName, 'Escape')
+        }
+        now = await within(3_000, (text) => inputText(text) !== last, 3_000)
+        if (now === last && i >= 2) return
       }
     })
   }
@@ -829,6 +852,7 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   private async typePrompt(handle: TmuxHandle, prompt: string): Promise<void> {
+    this.typed.set(handle.tmuxName, [...this.typed.get(handle.tmuxName) ?? [], prompt].slice(-10))
     await tmux.typeText(handle.tmuxName, prompt)
 
     // Wait for the end of it to actually appear in the input line, then wait a
@@ -846,6 +870,13 @@ export class ClaudeAdapter implements AgentAdapter {
     // absorbing the redraw.
     await new Promise((r) => setTimeout(r, 250))
     await tmux.sendKeys(handle.tmuxName, 'Enter')
+
+    // Until Claude has taken it, an interrupt could not tell it from something
+    // that is being written there.
+    const taken = Date.now() + 3_000
+    while (Date.now() < taken && marker && inputText(await tmux.capturePane(handle.tmuxName))?.endsWith(marker)) {
+      await pause(50)
+    }
   }
 
   async kill(handle: TmuxHandle): Promise<void> {
@@ -860,6 +891,7 @@ export class ClaudeAdapter implements AgentAdapter {
       }
       return
     }
+    this.typed.delete(handle.tmuxName)
     await tmux.killSession(handle.tmuxName)
   }
 }

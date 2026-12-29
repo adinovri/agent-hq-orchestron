@@ -352,7 +352,8 @@ delete the new record).
   `turn_duration` event, because the interrupt path never writes one.
 - The session is still alive: sending another turn works and the model
   has the partial turn in context.
-- Interrupted before Claude has written anything, the prompt is not left
+- Interrupted before Claude has written anything, right after sending
+  included (also with a `UserPromptSubmit` hook), the prompt is not left
   on Claude's input line, and the next one arrives on its own. Text that
   someone was typing in the terminal is still there.
 

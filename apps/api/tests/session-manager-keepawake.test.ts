@@ -502,15 +502,15 @@ describe('a prompt sent during a turn', () => {
     expect(status()).toBe('idle')
   }, 15_000)
 
-  it('tells the agent which prompt it stops, unless the queue goes on', async () => {
+  it('tells the agent which prompt it stops, and whether the queue goes on', async () => {
     const id = 'dddddddd-4444-0000-0000-000000000008'
     const interrupt = vi.fn(async () => {})
     const { mgr, write, status } = await setup(id, queue('enqueue'), { interrupt })
     await mgr.interrupt(id)
-    expect(interrupt).not.toHaveBeenCalled()
+    expect(interrupt).toHaveBeenLastCalledWith(expect.anything(), 'one', true)
     await write(queue('dequeue'), interrupted, typed('two'))
     await mgr.interrupt(id)
-    expect(interrupt).toHaveBeenCalledWith(expect.anything(), 'two')
+    expect(interrupt).toHaveBeenLastCalledWith(expect.anything(), 'two', false)
     expect(status()).toBe('idle')
   }, 15_000)
 
