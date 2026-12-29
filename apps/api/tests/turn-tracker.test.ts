@@ -61,6 +61,53 @@ describe('TurnTracker', () => {
     expect(run([prompt, answer, end, ...context])).toEqual(['turn', 'command'])
   })
 
+  const queue = (operation: string) => ({ type: 'queue-operation', operation })
+  const queued = { type: 'user', promptSource: 'queued', message: { content: 'next' } }
+  const interrupted = { type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } }
+
+  it('waits for what is in the queue', () => {
+    // Two that run as one turn. The lines are in the order Claude wrote them.
+    const lines = [prompt, queue('enqueue'), queue('enqueue'), queue('dequeue'), queue('dequeue'), answer, end, queued, queued]
+    expect(run(lines)).toEqual([])
+    expect(run([...lines, answer, end])).toEqual(['turn'])
+  })
+
+  it('does not wait for what joined the turn or was taken back', () => {
+    const result = { type: 'user', message: { content: [{ type: 'tool_result', content: 'done' }] } }
+    const joined = { type: 'attachment', attachment: { type: 'queued_command', prompt: 'next' } }
+    expect(run([prompt, answer, queue('enqueue'), queue('remove'), result, joined, answer, end])).toEqual(['turn'])
+    expect(run([prompt, queue('enqueue'), queue('enqueue'), queue('popAll'), answer, end])).toEqual(['turn'])
+  })
+
+  it('waits for commands in the queue, and for what is behind them', () => {
+    expect(run([prompt, queue('enqueue'), queue('dequeue'), answer, end, ...context])).toEqual(['command'])
+    const unknown = { type: 'system', subtype: 'informational', content: 'Unknown command: /nope' }
+    const lines = [
+      prompt, queue('enqueue'), queue('enqueue'), queue('enqueue'), queue('dequeue'), answer, end,
+      queue('dequeue'), unknown, queue('dequeue'), { type: 'system', subtype: 'compact_boundary' }, ...model, queued,
+    ]
+    expect(run(lines)).toEqual([])
+    expect(run([...lines, answer, end])).toEqual(['turn'])
+  })
+
+  it('takes an interrupt as the end, unless something is in the queue', () => {
+    expect(run([prompt, interrupted])).toEqual(['turn'])
+    expect(run([prompt, queue('enqueue'), queue('dequeue'), interrupted, queued])).toEqual([])
+    expect(run([prompt, queue('enqueue'), queue('dequeue'), interrupted, queued, answer, end])).toEqual(['turn'])
+  })
+
+  it('waits for a prompt that was announced, be it queued or not', () => {
+    const turn = new TurnTracker(true)
+    turn.expect()
+    expect([end, prompt, answer].map((l) => turn.feed(l))).toEqual([null, null, null])
+    expect(turn.pending).toBe(false)
+    expect(turn.feed(end)).toBe('turn')
+    turn.expect()
+    turn.feed(queue('enqueue'))
+    turn.feed(queue('remove'))
+    expect(turn.pending).toBe(false)
+  })
+
   it('survives lines it does not know', () => {
     expect(run([null, 3, {}, { type: 'user' }, { type: 'system' }, { type: 'mode' }])).toEqual([])
   })

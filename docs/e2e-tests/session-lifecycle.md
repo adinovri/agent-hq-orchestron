@@ -378,6 +378,10 @@ counterpart — where this is refused — is
   its hint says the input will queue.
 - The message is accepted rather than rejected.
 - When the current turn ends, the queued message runs as the next turn.
+- The status stays `running` from the first turn to the end of the
+  queued one, and only then moves to `idle`.
+- Sent again and interrupted while it is queued: the status stays
+  `running` and the queued message starts right away.
 
 **Cleanup**: Kill, Delete record.
 

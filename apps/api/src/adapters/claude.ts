@@ -748,6 +748,14 @@ export class ClaudeAdapter implements AgentAdapter {
     return !inputLineShown(await tmux.capturePane(handle.tmuxName))
   }
 
+  async atWork(handle: TmuxHandle): Promise<boolean> {
+    // The line that says so turns and counts. Its words change all the time,
+    // and what it says about Esc is cut off in a narrow pane.
+    const before = await tmux.capturePane(handle.tmuxName)
+    await new Promise((r) => setTimeout(r, 1_500))
+    return await tmux.capturePane(handle.tmuxName) !== before
+  }
+
   async closeDialog(handle: TmuxHandle): Promise<boolean> {
     // One Esc may only leave a menu or a search field within the dialog.
     for (let i = 0; i < 4; i++) {
