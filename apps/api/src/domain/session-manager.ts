@@ -86,7 +86,9 @@ export class SessionRefError extends Error {
 const REMOTE_REPORT_TTL_MS = 30_000
 const REMOTE_SILENCE_TTL_MS = 10_000
 /** Pauses before each look for a dialog that a command may have opened. */
-const DIALOG_LOOKS_MS = [1_500, 2_000, 4_000]
+const DIALOG_LOOKS_MS = [500, 1_000, 1_500, 2_000, 3_000]
+/** How often to look whether someone closed it. */
+const DIALOG_CLOSED_POLL_MS = 2_000
 
 function transcriptSize(jsonlPath: string): number {
   try {
@@ -1997,7 +1999,8 @@ export class SessionManager {
     // Dismiss any stale interstitial (e.g. "Teach auto mode?" modal that Claude
     // may pop up between turns) before pasting the prompt. Short timeout — if
     // the TUI is already ready this returns immediately.
-    await adapter.waitTuiReady(handle, 10_000).catch(() => { /* proceed anyway */ })
+    if (adapter.closeDialog && adapter.dialogOpen) await this.clearInputLine(session, handle)
+    else await adapter.waitTuiReady(handle, 10_000).catch(() => { /* proceed anyway */ })
 
     // Before the prompt goes in, so that a short answer can't slip past.
     const { from, open } = await this.turnSoFar(session)
@@ -2022,6 +2025,19 @@ export class SessionManager {
     return updated
   }
 
+  /** Make sure that what is typed now lands on the input line, or refuse. */
+  private async clearInputLine(session: SessionMetadata, handle: TmuxHandle): Promise<void> {
+    const adapter = this.registry.getOrThrow(session.agentType)
+    if (!await adapter.dialogOpen!(handle)) return
+    // Esc would interrupt the turn.
+    if ((await this.turnSoFar(session)).open) {
+      throw new Error('Cannot send input while the session waits for an answer in the middle of a turn. Answer it first, or interrupt the turn')
+    }
+    if (!await adapter.closeDialog!(handle)) {
+      throw new Error('Cannot send input: something covers the input line and does not close. Attach to the session to see what it is')
+    }
+  }
+
   /** Where the transcript ends now, and whether the model is at work there. */
   private async turnSoFar(session: SessionMetadata): Promise<{ from: number; open: boolean }> {
     if (session.status !== 'running') return { from: transcriptSize(session.jsonlPath), open: false }
@@ -2036,21 +2052,35 @@ export class SessionManager {
 
   /**
    * Some commands open a dialog, such as `/cost`, and the transcript says
-   * nothing about it. The session waits for someone to close it, or for the
-   * next prompt, which does.
+   * nothing about it, nor about its end. The session waits for someone to close
+   * it, or for the next prompt, which does.
    */
   private async watchForDialog(uuid: string, tailer: TranscriptTailer, turn: TurnTracker): Promise<void> {
-    for (const wait of DIALOG_LOOKS_MS) {
+    const look = async (wait: number, status: SessionStatus): Promise<boolean | null> => {
       await new Promise((resolve) => { setTimeout(resolve, wait).unref() })
-      const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
-      if (this.turnWatchers.get(uuid) !== tailer || turn.open || session?.status !== 'running') return
-      if (!await this.registry.getOrThrow(session.agentType).dialogOpen?.(handleFor(session)).catch(() => false)) continue
-      if (this.turnWatchers.get(uuid) !== tailer || turn.open) return
-      tailer.close()
-      this.turnWatchers.delete(uuid)
-      await this.transition(uuid, 'needs_input').catch(() => {})
-      return
+      // Null once something else has happened to the session.
+      const current = async () => {
+        const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
+        const watcher = this.turnWatchers.get(uuid)
+        return session?.status === status && (status === 'running' ? watcher === tailer && !turn.open : !watcher) ? session : null
+      }
+      const session = await current()
+      if (!session) return null
+      const open = await this.registry.getOrThrow(session.agentType).dialogOpen?.(handleFor(session)).catch(() => null)
+      return open !== undefined && await current() ? open : null
     }
+
+    let open: boolean | null = false
+    for (const wait of DIALOG_LOOKS_MS) {
+      open = await look(wait, 'running')
+      if (open !== false) break
+    }
+    if (!open) return
+    tailer.close()
+    this.turnWatchers.delete(uuid)
+    await this.transition(uuid, 'needs_input').catch(() => {})
+    while (open) open = await look(DIALOG_CLOSED_POLL_MS, 'needs_input')
+    if (open === false) await this.transition(uuid, 'idle').catch(() => {})
   }
 
   /**
@@ -2187,8 +2217,11 @@ export class SessionManager {
     })
     this.turnWatchers.set(uuid, tailer)
     this.turnStarts.set(tailer, from)
-    const turn = new TurnTracker(opts?.open)
-    if (opts?.prompt?.trimStart().startsWith('/')) void this.watchForDialog(uuid, tailer, turn)
+    // Anything but a command starts a turn. Don't take the last words of a
+    // dialog that was closed for it as the end.
+    const command = opts?.prompt?.trimStart().startsWith('/')
+    const turn = new TurnTracker(opts?.open || (opts?.prompt !== undefined && !command))
+    if (command) void this.watchForDialog(uuid, tailer, turn)
 
     // Track the last assistant text so we can heuristically decide whether the
     // agent asked a question (→ needs_input) or the turn just ended (→ idle).

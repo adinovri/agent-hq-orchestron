@@ -84,14 +84,52 @@ describe('claudeAdapter — tmux delegation', () => {
     expect(tmuxMock.sendKeys).toHaveBeenCalledTimes(1)
   })
 
+  const rule = '─'.repeat(40)
+  const at = { tmuxName: 't', claudeUuid: 'a', jsonlPath: '' }
+  const panes = {
+    dialog: `● ok\n▔▔▔▔▔▔▔▔▔▔▔▔\n  Settings  Status   Config   Usage   Stats\n\n  Estimated cost: $0\n\n  ←/→ to switch · esc to close`,
+    // Taller than the pane: its hint is cut off.
+    cutOff: `● ok\n▔▔▔▔▔▔▔▔▔▔▔▔\n  Settings  Status   Config   Usage   Stats\n\n  Last 24h · shares overlap`,
+    question: `● Which one?\n${rule}\n❯ 1. This\n  2. That\n\nEnter to select · Esc to cancel`,
+    atRest: `● ok\n${rule.slice(8)} report ─\n❯ \n${rule}\n  ⏵⏵ auto mode on (shift+tab to cycle)`,
+    customStatusLine: `● Press "esc to close" to leave\n${rule}\n❯ \n${rule}\n  v1 | 50%`,
+    working: `✻ Frosting…\n${rule}\n❯ Press up to edit queued messages\n${rule}\n  custom line`,
+    draft: `${rule}\n❯ two\n  lines\n${rule}\n  custom line`,
+  }
+  const capture = tmuxMock.capturePane as ReturnType<typeof vi.fn>
+
   it.each([
-    ['  Prompt cache (main): 1 request\n  ←/→ to switch · esc to close', true],
-    ['  ↓ to navigate · ↑ to switch tabs · esc to go back', true],
-    ['❯ what does "esc to close" do?\n  ⏵⏵ bypass permissions on (shift+tab to cycle)', false],
-    ['* Compacting…\n❯\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt', false],
-  ])('dialogOpen sees a dialog and nothing else: %j', async (pane, open) => {
-    ;(tmuxMock.capturePane as ReturnType<typeof vi.fn>).mockResolvedValueOnce(pane)
-    expect(await claudeAdapter.dialogOpen({ tmuxName: 't', claudeUuid: 'a', jsonlPath: '' })).toBe(open)
+    ['dialog', true], ['cutOff', true], ['question', true],
+    ['atRest', false], ['customStatusLine', false], ['working', false], ['draft', false],
+  ] as const)('dialogOpen on %s: %s', async (pane, open) => {
+    capture.mockResolvedValue(panes[pane])
+    expect(await claudeAdapter.dialogOpen(at)).toBe(open)
+  })
+
+  it('dialogOpen looks twice, in case the pane is being drawn', async () => {
+    capture.mockResolvedValueOnce('').mockResolvedValue(panes.atRest)
+    expect(await claudeAdapter.dialogOpen(at)).toBe(false)
+  })
+
+  it('closeDialog presses Esc until the input line is back, and not once more', async () => {
+    let presses = 0
+    capture.mockImplementation(async () => (presses < 2 ? panes.cutOff : panes.atRest))
+    vi.mocked(tmuxMock.sendKeys).mockImplementation(async () => { presses += 1 })
+    expect(await claudeAdapter.closeDialog(at)).toBe(true)
+    expect(presses).toBe(2)
+    vi.mocked(tmuxMock.sendKeys).mockResolvedValue(undefined)
+  })
+
+  it('closeDialog says so when it stays', async () => {
+    capture.mockResolvedValue(panes.cutOff)
+    expect(await claudeAdapter.closeDialog(at)).toBe(false)
+  }, 10_000)
+
+  it('waitTuiReady takes the input line for ready and presses nothing', async () => {
+    capture.mockResolvedValue(panes.customStatusLine)
+    await claudeAdapter.waitTuiReady(at, 2_000)
+    expect(tmuxMock.sendKeys).not.toHaveBeenCalled()
+    capture.mockResolvedValue('❯')
   })
 
   it('kill calls killSession', async () => {

@@ -44,7 +44,20 @@ const TRUST_PROMPT_RE = /Is this a project you|Yes, I trust this folder/
 const MENU_INTERSTITIAL_RE = /❯\s*[0-9]+\./
 // Dismissable interstitials (checkboxes, wizards, "Teach auto mode?" etc) —
 // Any pane that offers "Esc to cancel" is a modal we can Esc out of safely.
-const ESC_DISMISS_RE = /Esc to cancel|esc to (cancel|dismiss|close|go back)/
+const ESC_DISMISS_RE = /Esc to cancel|esc to (cancel|dismiss|close)/
+
+/**
+ * Whether the pane shows the line prompts are typed on: `❯` between two rules.
+ * Every dialog takes its place, and it is there while Claude works. The lines
+ * around it can't tell as much: a pane cuts off the end of what doesn't fit,
+ * be it a dialog's own hint or the mode bar.
+ */
+function inputLineShown(pane: string): boolean {
+  const lines = pane.split('\n').map((l) => l.trimEnd()).filter(Boolean)
+  const rules = lines.flatMap((l, i) => (/^─{10}/.test(l) ? [i] : []))
+  if (rules.length >= 2 && /^[❯!]/.test(lines[rules.at(-2)! + 1]!)) return true
+  return TUI_READY_RE.test(lines.slice(-3).join('\n'))
+}
 
 
 /** Claude Code's one-time question before Remote Control is used on a machine.
@@ -640,7 +653,8 @@ export class ClaudeAdapter implements AgentAdapter {
       // Status bar (TUI_READY_RE) can render while interstitial still overlays input.
       const hasTrust = TRUST_PROMPT_RE.test(pane)
       const hasMenu = MENU_INTERSTITIAL_RE.test(pane)
-      const hasEscDismissable = ESC_DISMISS_RE.test(pane)
+      // Text of the conversation can say so too.
+      const hasEscDismissable = ESC_DISMISS_RE.test(pane) && !inputLineShown(pane)
       const canDismiss = Date.now() - lastDismissAt > 1500
 
       if (hasTrust && canDismiss) {
@@ -657,7 +671,7 @@ export class ClaudeAdapter implements AgentAdapter {
         // Checkbox wizard / dismissable modal — Esc closes it
         await tmux.sendKeys(handle.tmuxName, 'Escape')
         lastDismissAt = Date.now()
-      } else if (TUI_READY_RE.test(pane) && !hasTrust && !hasMenu && !hasEscDismissable) {
+      } else if ((TUI_READY_RE.test(pane) || inputLineShown(pane)) && !hasTrust && !hasMenu && !hasEscDismissable) {
         // Only mark ready if NO interstitial still present
         return
       }
@@ -728,8 +742,20 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   async dialogOpen(handle: TmuxHandle): Promise<boolean> {
-    const pane = await tmux.capturePane(handle.tmuxName)
-    return !TUI_READY_RE.test(pane) && ESC_DISMISS_RE.test(pane)
+    if (inputLineShown(await tmux.capturePane(handle.tmuxName))) return false
+    // It may just have been drawing.
+    await new Promise((r) => setTimeout(r, 300))
+    return !inputLineShown(await tmux.capturePane(handle.tmuxName))
+  }
+
+  async closeDialog(handle: TmuxHandle): Promise<boolean> {
+    // One Esc may only leave a menu or a search field within the dialog.
+    for (let i = 0; i < 4; i++) {
+      if (!await this.dialogOpen(handle)) return true
+      await tmux.sendKeys(handle.tmuxName, 'Escape')
+      await new Promise((r) => setTimeout(r, 400))
+    }
+    return !await this.dialogOpen(handle)
   }
 
   async sendPrompt(handle: TmuxHandle, prompt: string): Promise<void> {

@@ -411,8 +411,11 @@ export interface AgentAdapter {
    *  be done right now; the next launch passes the name anyway. Absent on
    *  harnesses without session names. */
   rename?(handle: TmuxHandle, name: string): Promise<boolean>
-  /** Whether a dialog covers the input line, waiting to be answered or closed. */
+  /** Whether a dialog is in the place of the input line, waiting to be answered
+   *  or closed. */
   dialogOpen?(handle: TmuxHandle): Promise<boolean>
+  /** Close it with Esc, which would interrupt a turn. False when it stays. */
+  closeDialog?(handle: TmuxHandle): Promise<boolean>
   /** Present on harnesses that support Remote Control. */
   remote?: {
     /** Was this process launched with Remote Control on? */
