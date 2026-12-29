@@ -483,8 +483,9 @@ Bundles carry conversation state, not credentials.
 
 ### Session detail page
 
-The session's name is the title of the page, with a copy button, and of its
-card on the dashboard. A session without one starts at the chips.
+The session's name is the title of the page, with buttons to copy and to
+[change](#session-names) it, and the title of its card on the dashboard. A
+session without one shows **Add a name** instead.
 
 Header shows: status pill, project chip (blue), harness chip (violet
 uppercase — `CLAUDE` / `CODEX` / `OPENCODE`), model, effort, and (when
@@ -1842,7 +1843,11 @@ carries a session id.
   equivalent, so there the name lives in Orchestron only.
 - **In the dashboard and the TUI.** The name is the session's title in the
   list and on its own page, and search finds it. You can give one when you
-  spawn a session there; renaming is a CLI command.
+  spawn a session there. To change it later, use the pencil next to the title
+  on the session's page in the dashboard (**Add a name** if it has none). A
+  refused name keeps the dialog open with the reason, and a notice tells you
+  when Claude itself only takes the new name at the next reopen. The TUI has
+  no rename; use the CLI.
 - **When.** A rename is refused while a turn is running. Forks and imports
   start unnamed unless you pass `--name`; `respawn` and `reopen` keep the name.
 - **More than one machine.** Set `instanceLabel` (see

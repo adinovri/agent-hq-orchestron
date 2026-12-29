@@ -7,6 +7,7 @@ import { isActive } from '@/lib/status'
 import { formatRelative, formatDuration } from '@/lib/time'
 import { X, Check, GitBranch, ChevronDown, ChevronUp, Play, GitFork, RotateCcw, Copy, ClipboardCheck, Trash2, Download, Loader2, Pencil, Zap, Lock, Unlock, Radio } from 'lucide-react'
 import { RemoteControlButton } from '@/components/RemoteControlButton'
+import { RenameSessionDialog } from '@/components/RenameSessionDialog'
 import { remoteChip } from '@/lib/remote-control'
 import { useRemoteStatus } from '@/lib/use-remote-control'
 import { useState } from 'react'
@@ -170,6 +171,7 @@ export function SessionHeader({ session, descendantCount, parent, readOnly, onKi
   // Respawn always available on terminal — doesn't need the old JSONL.
   const canRespawn = isTerminal
   const [expanded, setExpanded] = useState(false)
+  const [renaming, setRenaming] = useState(false)
   const remote = remoteChip(useRemoteStatus(session)?.state)
   const [keepAwake, setKeepAwake] = useState(session.keepAwake ?? false)
   const [togglingKeepAwake, setTogglingKeepAwake] = useState(false)
@@ -199,12 +201,34 @@ export function SessionHeader({ session, descendantCount, parent, readOnly, onKi
       <div className="px-3 sm:px-4 py-3">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            {session.name && (
+            {session.name ? (
               <h1 className="mb-1 text-lg font-semibold leading-tight text-zinc-900 dark:text-zinc-100 break-words">
                 {session.name}
                 <CopyButton value={session.name} label="session name" />
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={() => setRenaming(true)}
+                    title="Rename session"
+                    aria-label="Rename session"
+                    className="inline-flex items-center justify-center w-6 h-6 ml-1 rounded text-zinc-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950 transition align-middle"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </h1>
+            ) : !readOnly && (
+              <button
+                type="button"
+                onClick={() => setRenaming(true)}
+                title="Give this session a name"
+                className="mb-1 inline-flex items-center gap-1 text-sm text-zinc-400 hover:text-blue-600 transition"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                Add a name
+              </button>
             )}
+            <RenameSessionDialog open={renaming} session={session} onClose={() => setRenaming(false)} />
             <div className="flex items-center gap-2 flex-wrap">
               <StatusPill status={session.status} />
               {projectName && (
