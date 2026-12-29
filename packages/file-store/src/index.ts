@@ -56,6 +56,8 @@ export async function appendJsonl(filePath: string, event: unknown): Promise<voi
   await fsPromises.appendFile(filePath, line, { mode: FILE_MODE })
 }
 
+/** Every complete line from `offset` on. A last line that is still being
+ *  written is left for the next read: `newOffset` stops in front of it. */
 export async function readJsonlFrom(filePath: string, offset: number): Promise<{ lines: unknown[]; newOffset: number }> {
   if (!fs.existsSync(filePath)) {
     return { lines: [], newOffset: offset }
@@ -66,26 +68,27 @@ export async function readJsonlFrom(filePath: string, offset: number): Promise<{
     return { lines: [], newOffset: offset }
   }
 
-  const stream = fs.createReadStream(filePath, { start: offset, encoding: 'utf8' })
-  let buffer = ''
-
-  await new Promise<void>((resolve, reject) => {
-    stream.on('data', (chunk) => { buffer += chunk })
-    stream.on('end', resolve)
-    stream.on('error', reject)
-  })
+  const chunks: Buffer[] = []
+  for await (const chunk of fs.createReadStream(filePath, { start: offset })) chunks.push(chunk as Buffer)
+  const data = Buffer.concat(chunks)
 
   const lines: unknown[] = []
-  for (const raw of buffer.split('\n')) {
-    if (!raw.trim()) continue
+  const add = (raw: string): boolean => {
     try {
       lines.push(JSON.parse(raw))
+      return true
     } catch {
-      // skip malformed lines
+      return false // malformed
     }
   }
+  const end = data.lastIndexOf('\n') + 1
+  for (const raw of data.toString('utf8', 0, end).split('\n')) {
+    if (raw.trim()) add(raw)
+  }
+  const rest = data.toString('utf8', end)
+  const complete = !rest.trim() || add(rest)
 
-  return { lines, newOffset: stats.size }
+  return { lines, newOffset: offset + (complete ? data.length : end) }
 }
 
 export async function listDir(dirPath: string): Promise<string[]> {

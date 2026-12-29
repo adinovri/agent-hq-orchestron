@@ -75,6 +75,14 @@ export class SessionRefError extends Error {
   }
 }
 
+function transcriptSize(jsonlPath: string): number {
+  try {
+    return fs.statSync(jsonlPath).size
+  } catch {
+    return 0 // not written yet
+  }
+}
+
 /** Rename asked for while the session is mid-turn or still starting. */
 export class SessionBusyError extends Error {
   constructor(status: SessionStatus) {
@@ -1502,6 +1510,8 @@ export class SessionManager {
 
     // Paste initial prompt + Enter
     const pasteTs = Date.now()
+    // Before the prompt goes in, so that a short answer can't slip past.
+    const from = transcriptSize(currentHandle.jsonlPath)
     await adapter.sendPrompt(currentHandle, prompt)
     if (!(await this.stillOwns(uuid, currentHandle))) return
     await this.transition(uuid, 'running')
@@ -1521,7 +1531,7 @@ export class SessionManager {
     }
 
     if (currentHandle.jsonlPath) {
-      this.watchForTurnEnd(uuid, currentHandle.jsonlPath)
+      this.watchForTurnEnd(uuid, currentHandle.jsonlPath, { from })
     }
   }
 
@@ -1925,13 +1935,15 @@ export class SessionManager {
     // the TUI is already ready this returns immediately.
     await adapter.waitTuiReady(handle, 10_000).catch(() => { /* proceed anyway */ })
 
+    // Before the prompt goes in, so that a short answer can't slip past.
+    const from = transcriptSize(session.jsonlPath)
     await adapter.sendPrompt(handle, prompt)
     // If session was already running, don't force a transition — the current
     // turn's watcher will still handle turn_duration → idle/needs_input.
     // The queued prompt becomes the next turn and a fresh watcher then arms.
     if (session.status === 'running') {
       // Just re-arm watcher (safe: idempotent — old watcher closed on next fire)
-      this.watchForTurnEnd(uuid, session.jsonlPath)
+      this.watchForTurnEnd(uuid, session.jsonlPath, { from })
       // Bump activity manually — no transition fires, so the record would
       // otherwise stay at whatever lastActivityAt it had, and the dashboard
       // wouldn't reflect the queued input.
@@ -1942,7 +1954,7 @@ export class SessionManager {
       return refreshed ?? session
     }
     const updated = await this.transition(uuid, 'running')
-    this.watchForTurnEnd(uuid, session.jsonlPath)
+    this.watchForTurnEnd(uuid, session.jsonlPath, { from })
     return updated
   }
 
@@ -2060,10 +2072,10 @@ export class SessionManager {
   /**
    * Tail the JSONL for one `system.turn_duration` event and auto-transition to
    * `awaiting_input`. Fire-and-forget; watcher closes itself once triggered.
-   * Default starts at current file size (only new events). Pass fromStart=true
-   * to replay from the beginning — used on resume to catch an already-ended turn.
+   * Default starts at current file size (only new events). Pass `from: 0` to
+   * replay from the beginning — used on resume to catch an already-ended turn.
    */
-  private watchForTurnEnd(uuid: string, jsonlPath: string, opts?: { fromStart?: boolean }): void {
+  private watchForTurnEnd(uuid: string, jsonlPath: string, opts?: { from?: number }): void {
     // Close any prior watcher for this session first
     const prior = this.turnWatchers.get(uuid)
     if (prior) {
@@ -2071,15 +2083,8 @@ export class SessionManager {
       this.turnWatchers.delete(uuid)
     }
 
-    let startOffset = 0
-    if (!opts?.fromStart) {
-      try {
-        startOffset = fs.statSync(jsonlPath).size
-      } catch { /* file may not exist yet */ }
-    }
-
     const tailer = new TranscriptTailer(uuid, jsonlPath, this.dataDir, {
-      startOffset,
+      startOffset: opts?.from ?? transcriptSize(jsonlPath),
       persistOffset: false,
     })
     this.turnWatchers.set(uuid, tailer)
@@ -2485,16 +2490,9 @@ export class SessionManager {
     const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
     if (!session || !BUSY_STATES.includes(session.status)) return
 
-    // keepAwake: skip entirely (session won't be swept anyway), unless a
-    // Remote Control switch is waiting for the background commands to finish.
-    const awake = this.staysAwake(session)
-    if (awake && !this.remoteOutOfStep(session)) {
-      this.armBusyPoll(uuid, tmuxName, busySince)
-      return
-    }
-
-    // Guardrail: busy too long → force idle
-    if (!awake && Date.now() - busySince >= this.busyMaxAgeMs) {
+    // Guardrail: busy too long → force idle, which lets the sweeper have it.
+    // Not for one that stays awake: `idle` would only be untrue there.
+    if (!this.staysAwake(session) && Date.now() - busySince >= this.busyMaxAgeMs) {
       console.warn(
         `[session-manager] busy-cap: session ${uuid.slice(0, 8)} exceeded busyMaxAgeMs (${this.busyMaxAgeMs}ms), forcing → idle`,
       )
@@ -2583,7 +2581,6 @@ export class SessionManager {
     // Resume busy pollers for sessions stuck in 'busy' across a server restart.
     for (const s of sessions) {
       if (!BUSY_STATES.includes(s.status)) continue
-      if (this.staysAwake(s) && !this.remoteOutOfStep(s)) continue
       // busySince approximated as lastActivityAt (the moment we entered busy).
       const busySince = s.lastActivityAt ? Date.parse(s.lastActivityAt) : now
       this.armBusyPoll(s.id, s.tmuxName, busySince)
@@ -2817,9 +2814,8 @@ export class SessionManager {
 
   private rearmIdleTimers(session: SessionMetadata): void {
     const uuid = session.id
-    if (this.staysAwake(session) && !(BUSY_STATES.includes(session.status) && this.remoteOutOfStep(session))) {
+    if (this.staysAwake(session)) {
       this.clearIdleSweeper(uuid)
-      this.clearBusyPoller(uuid)
     } else if (SWEEPABLE_IDLE_STATES.includes(session.status) && this.idleTimeoutMs > 0) {
       const since = session.idleSince ? Date.parse(session.idleSince) : Date.parse(session.endedAt ?? session.startedAt)
       if (Date.now() - since >= this.idleTimeoutMs) {
@@ -2829,7 +2825,8 @@ export class SessionManager {
       } else {
         this.armIdleSweeper(uuid)
       }
-    } else if (BUSY_STATES.includes(session.status)) {
+    }
+    if (BUSY_STATES.includes(session.status) && !this.busyPollers.has(uuid)) {
       this.armBusyPoll(uuid, session.tmuxName, session.lastActivityAt ? Date.parse(session.lastActivityAt) : Date.now())
     }
   }
@@ -2883,7 +2880,6 @@ export class SessionManager {
     // Re-arm any busy pollers that were lost (e.g. from a previous iteration).
     for (const s of sessions) {
       if (!BUSY_STATES.includes(s.status)) continue
-      if (this.staysAwake(s) && !this.remoteOutOfStep(s)) continue
       if (this.busyPollers.has(s.id)) continue
       const busySince = s.lastActivityAt ? Date.parse(s.lastActivityAt) : Date.now()
       this.armBusyPoll(s.id, s.tmuxName, busySince)
@@ -3847,7 +3843,7 @@ export class SessionManager {
       // Headless has no turn_duration event to watch for, and its `running`
       // sessions are handled as boot orphans just below.
       if (s.status === 'running' && resolveUseTmux(s.useTmux)) {
-        this.watchForTurnEnd(s.id, s.jsonlPath, { fromStart: true })
+        this.watchForTurnEnd(s.id, s.jsonlPath, { from: 0 })
       }
     }
 

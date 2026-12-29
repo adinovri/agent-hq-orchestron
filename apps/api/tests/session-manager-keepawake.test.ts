@@ -182,11 +182,12 @@ describe('resumeIdleSweepers skips keepAwake sessions', () => {
   })
 })
 
-// ── busy poll skips keepAwake sessions ───────────────────────────────────────
+// ── busy poll and keepAwake ──────────────────────────────────────────────────
 
-describe('busy poll skips keepAwake sessions', () => {
-  it('does not transition to idle when keepAwake=true', async () => {
-    const mgr = makeManager(makeAdapter(), 0)
+describe('busy poll and keepAwake', () => {
+  it('goes to idle once the background commands are done, and stays open', async () => {
+    const adapter = makeAdapter()
+    const mgr = makeManager(adapter, 1)
     const id = 'bbbbbbbb-1111-0000-0000-000000000001'
     seedSession(id, { status: 'busy', keepAwake: true, idleSince: null })
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -194,8 +195,23 @@ describe('busy poll skips keepAwake sessions', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await (mgr as any)._doBusyPollTick(id, 'mock-session', Date.now())
     const rec = readSession(id)
-    // Should stay busy because keepAwake=true re-arms instead of transitioning
-    expect(rec.status).toBe('busy')
+    expect(rec.status).toBe('idle')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(readSession(id).status).toBe('idle')
+    expect(adapter.kill).not.toHaveBeenCalled()
+  })
+
+  it('stays busy while they run, however long that takes', async () => {
+    const mgr = makeManager(makeAdapter(), 0)
+    const id = 'bbbbbbbb-1111-0000-0000-000000000002'
+    seedSession(id, { status: 'busy', keepAwake: true, idleSince: null })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    vi.spyOn(mgr as any, 'probePaneDescendants').mockResolvedValue({ hasBg: true, samples: ['sleep'] })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await (mgr as any)._doBusyPollTick(id, 'mock-session', 0)
+    expect(readSession(id).status).toBe('busy')
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(mgr as any).clearBusyPoller(id)
   })
 })
 
@@ -266,5 +282,37 @@ describe('clone inherits keepAwake', () => {
       undefined,
     )
     expect(clone.keepAwake).toBe(false)
+  })
+})
+
+// ── an answer faster than we can look ─────────────────────────────────────────
+
+describe('a turn that is over before we look', () => {
+  function answersAtOnce(jsonlPath: string) {
+    const adapter = makeAdapter()
+    vi.mocked(adapter.sendPrompt).mockImplementation(async () => {
+      fs.mkdirSync(path.dirname(jsonlPath), { recursive: true })
+      fs.appendFileSync(jsonlPath, '{"type":"system","subtype":"turn_duration"}\n')
+    })
+    return adapter
+  }
+
+  it('still ends after a send', async () => {
+    const jsonlPath = path.join(tmpDir, 'fast.jsonl')
+    fs.writeFileSync(jsonlPath, '{"type":"user"}\n')
+    const id = 'dddddddd-1111-0000-0000-000000000001'
+    seedSession(id, { status: 'idle', keepAwake: true, jsonlPath, idleSince: null })
+    await makeManager(answersAtOnce(jsonlPath)).sendInput(id, 'hi')
+    await vi.waitFor(() => expect(readSession(id).status).toBe('idle'))
+  })
+
+  it('still ends after a spawn, in a folder the agent had yet to make', async () => {
+    const jsonlPath = path.join(tmpDir, 'not-there-yet', 'first.jsonl')
+    const adapter = answersAtOnce(jsonlPath)
+    vi.mocked(adapter.spawn).mockResolvedValue({ tmuxName: 'mock-session', claudeUuid: 'c-1', jsonlPath })
+    const session = await makeManager(adapter).spawn({
+      projectId: 'p1', agentType: 'claude', initialPrompt: 'hi', workspace: tmpDir, keepAwake: true,
+    })
+    await vi.waitFor(() => expect(readSession(session.id).status).toBe('idle'))
   })
 })
