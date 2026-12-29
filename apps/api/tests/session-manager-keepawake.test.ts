@@ -316,3 +316,64 @@ describe('a turn that is over before we look', () => {
     await vi.waitFor(() => expect(readSession(session.id).status).toBe('idle'))
   })
 })
+
+// ── commands the agent handles by itself ─────────────────────────────────────
+
+describe('a command without a turn', () => {
+  const output = '{"type":"system","subtype":"local_command","content":"<local-command-stdout>x</local-command-stdout>"}\n'
+  const typed = (text: string) => JSON.stringify({ type: 'user', message: { content: text } }) + '\n'
+  const end = '{"type":"system","subtype":"turn_duration"}\n'
+
+  function setup(id: string, onSend: (prompt: string, jsonlPath: string) => void, over: Partial<AgentAdapter> = {}) {
+    const jsonlPath = path.join(tmpDir, 'commands.jsonl')
+    fs.writeFileSync(jsonlPath, '')
+    const adapter = { ...makeAdapter(), ...over }
+    vi.mocked(adapter.sendPrompt).mockImplementation(async (_, prompt) => onSend(prompt, jsonlPath))
+    seedSession(id, { status: 'idle', jsonlPath, idleSince: null })
+    return { mgr: makeManager(adapter as ReturnType<typeof makeAdapter>), jsonlPath }
+  }
+  const settled = () => new Promise((r) => setTimeout(r, 2_500))
+
+  it('puts the session back to idle', async () => {
+    const id = 'dddddddd-2222-0000-0000-000000000001'
+    const { mgr } = setup(id, (_, file) => fs.appendFileSync(file, output))
+    await mgr.sendInput(id, '/context')
+    await vi.waitFor(() => expect(readSession(id).status).toBe('idle'))
+  })
+
+  it('does not end the turn it was sent into', async () => {
+    const id = 'dddddddd-2222-0000-0000-000000000002'
+    const { mgr, jsonlPath } = setup(id, (prompt, file) => fs.appendFileSync(file, prompt.startsWith('/') ? output : typed(prompt)))
+    await mgr.sendInput(id, 'work')
+    await mgr.sendInput(id, '/context')
+    await settled()
+    expect(readSession(id).status).toBe('running')
+    fs.appendFileSync(jsonlPath, end)
+    await vi.waitFor(() => expect(readSession(id).status).toBe('idle'), 3_000)
+  }, 10_000)
+
+  it('ends the second of two in a row as well', async () => {
+    const id = 'dddddddd-2222-0000-0000-000000000003'
+    const { mgr, jsonlPath } = setup(id, () => {})
+    await mgr.sendInput(id, '/context')
+    await mgr.sendInput(id, '/context')
+    fs.appendFileSync(jsonlPath, output)
+    await vi.waitFor(() => expect(readSession(id).status).toBe('idle'), 3_000)
+  })
+
+  it('asks for the person when it opens a dialog', async () => {
+    const id = 'dddddddd-2222-0000-0000-000000000004'
+    const { mgr } = setup(id, () => {}, { dialogOpen: async () => true })
+    await mgr.sendInput(id, '/cost')
+    expect(readSession(id).status).toBe('running')
+    await vi.waitFor(() => expect(readSession(id).status).toBe('needs_input'), 3_000)
+  })
+
+  it('leaves a skill alone when that asks something in the middle of its turn', async () => {
+    const id = 'dddddddd-2222-0000-0000-000000000005'
+    const { mgr } = setup(id, (_, file) => fs.appendFileSync(file, typed('<command-message>x</command-message>')), { dialogOpen: async () => true })
+    await mgr.sendInput(id, '/x')
+    await settled()
+    expect(readSession(id).status).toBe('running')
+  }, 10_000)
+})

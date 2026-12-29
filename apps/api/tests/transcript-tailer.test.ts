@@ -11,8 +11,10 @@ beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tailer-test-'))
 })
 
-afterEach(() => {
-  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+afterEach(async () => {
+  // A tailer may still be writing down its offset.
+  await new Promise((r) => setTimeout(r, 50))
+  fs.rmSync(tmpDir, { recursive: true, force: true })
 })
 
 function writeLines(filePath: string, lines: unknown[]) {

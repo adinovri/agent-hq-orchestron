@@ -5,7 +5,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { promisify } from 'node:util'
 import Database from 'better-sqlite3'
-import { writeJson, readJson, listDir } from '@agent-hq-orchestron/file-store'
+import { writeJson, readJson, readJsonlFrom, listDir } from '@agent-hq-orchestron/file-store'
 import type { AgentType, SessionMetadata, SessionStatus, SpawnConfig, ResumeConfig, TmuxHandle, HeadlessResult, RemoteStatus } from '@agent-hq-orchestron/shared'
 import {
   resolveUseTmux,
@@ -23,6 +23,7 @@ import {
   sessionNameLookupKeys,
 } from '@agent-hq-orchestron/shared'
 import { SessionNameInvalidError, SessionNameLedger, SessionNameTakenError } from './session-names.js'
+import { TurnTracker } from './turn-tracker.js'
 import { claudeCommands, listProcesses, unknownDescendants } from './background-commands.js'
 import { RemoteControlError, RemoteControlLauncher, wantedRemote, type RemoteControlConfig, type RemoteEvent } from './remote-control.js'
 import type { AdapterRegistry } from '../adapters/registry.js'
@@ -84,6 +85,8 @@ export class SessionRefError extends Error {
  *  a session alone that gave none. */
 const REMOTE_REPORT_TTL_MS = 30_000
 const REMOTE_SILENCE_TTL_MS = 10_000
+/** Pauses before each look for a dialog that a command may have opened. */
+const DIALOG_LOOKS_MS = [1_500, 2_000, 4_000]
 
 function transcriptSize(jsonlPath: string): number {
   try {
@@ -724,6 +727,8 @@ export class SessionManager {
   // Watchers that flip running → awaiting_input on the next turn_duration event.
   // Keyed by session uuid; one active watcher per session at a time.
   private readonly turnWatchers = new Map<string, TranscriptTailer>()
+  /** Where each of those began to read, to tell how far its turn has come. */
+  private readonly turnStarts = new WeakMap<TranscriptTailer, number>()
   // Per-session warm-shutdown timers armed when the session enters
   // idle/needs_input. Fires warmShutdown() at (idleSince + idleTimeoutMs).
   private readonly idleSweepers = new Map<string, NodeJS.Timeout>()
@@ -1590,7 +1595,7 @@ export class SessionManager {
     }
 
     if (currentHandle.jsonlPath) {
-      this.watchForTurnEnd(uuid, currentHandle.jsonlPath, { from })
+      this.watchForTurnEnd(uuid, currentHandle.jsonlPath, { from, prompt })
     }
   }
 
@@ -1995,14 +2000,14 @@ export class SessionManager {
     await adapter.waitTuiReady(handle, 10_000).catch(() => { /* proceed anyway */ })
 
     // Before the prompt goes in, so that a short answer can't slip past.
-    const from = transcriptSize(session.jsonlPath)
+    const { from, open } = await this.turnSoFar(session)
     await adapter.sendPrompt(handle, prompt)
     // If session was already running, don't force a transition — the current
     // turn's watcher will still handle turn_duration → idle/needs_input.
     // The queued prompt becomes the next turn and a fresh watcher then arms.
     if (session.status === 'running') {
       // Just re-arm watcher (safe: idempotent — old watcher closed on next fire)
-      this.watchForTurnEnd(uuid, session.jsonlPath, { from })
+      this.watchForTurnEnd(uuid, session.jsonlPath, { from, open })
       // Bump activity manually — no transition fires, so the record would
       // otherwise stay at whatever lastActivityAt it had, and the dashboard
       // wouldn't reflect the queued input.
@@ -2013,8 +2018,39 @@ export class SessionManager {
       return refreshed ?? session
     }
     const updated = await this.transition(uuid, 'running')
-    this.watchForTurnEnd(uuid, session.jsonlPath, { from })
+    this.watchForTurnEnd(uuid, session.jsonlPath, { from, prompt })
     return updated
+  }
+
+  /** Where the transcript ends now, and whether the model is at work there. */
+  private async turnSoFar(session: SessionMetadata): Promise<{ from: number; open: boolean }> {
+    if (session.status !== 'running') return { from: transcriptSize(session.jsonlPath), open: false }
+    const watcher = this.turnWatchers.get(session.id)
+    const start = watcher && this.turnStarts.get(watcher)
+    if (start === undefined) return { from: transcriptSize(session.jsonlPath), open: true }
+    const { lines, newOffset } = await readJsonlFrom(session.jsonlPath, start).catch(() => ({ lines: [], newOffset: start }))
+    const turn = new TurnTracker()
+    for (const line of lines) turn.feed(line)
+    return { from: newOffset, open: turn.open }
+  }
+
+  /**
+   * Some commands open a dialog, such as `/cost`, and the transcript says
+   * nothing about it. The session waits for someone to close it, or for the
+   * next prompt, which does.
+   */
+  private async watchForDialog(uuid: string, tailer: TranscriptTailer, turn: TurnTracker): Promise<void> {
+    for (const wait of DIALOG_LOOKS_MS) {
+      await new Promise((resolve) => { setTimeout(resolve, wait).unref() })
+      const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
+      if (this.turnWatchers.get(uuid) !== tailer || turn.open || session?.status !== 'running') return
+      if (!await this.registry.getOrThrow(session.agentType).dialogOpen?.(handleFor(session)).catch(() => false)) continue
+      if (this.turnWatchers.get(uuid) !== tailer || turn.open) return
+      tailer.close()
+      this.turnWatchers.delete(uuid)
+      await this.transition(uuid, 'needs_input').catch(() => {})
+      return
+    }
   }
 
   /**
@@ -2133,8 +2169,10 @@ export class SessionManager {
    * `awaiting_input`. Fire-and-forget; watcher closes itself once triggered.
    * Default starts at current file size (only new events). Pass `from: 0` to
    * replay from the beginning — used on resume to catch an already-ended turn.
+   * `open` says that a turn is under way there. `prompt` is what was just sent
+   * to a session at rest: a command may not lead to a turn at all.
    */
-  private watchForTurnEnd(uuid: string, jsonlPath: string, opts?: { from?: number }): void {
+  private watchForTurnEnd(uuid: string, jsonlPath: string, opts?: { from?: number; open?: boolean; prompt?: string }): void {
     // Close any prior watcher for this session first
     const prior = this.turnWatchers.get(uuid)
     if (prior) {
@@ -2142,11 +2180,15 @@ export class SessionManager {
       this.turnWatchers.delete(uuid)
     }
 
+    const from = opts?.from ?? transcriptSize(jsonlPath)
     const tailer = new TranscriptTailer(uuid, jsonlPath, this.dataDir, {
-      startOffset: opts?.from ?? transcriptSize(jsonlPath),
+      startOffset: from,
       persistOffset: false,
     })
     this.turnWatchers.set(uuid, tailer)
+    this.turnStarts.set(tailer, from)
+    const turn = new TurnTracker(opts?.open)
+    if (opts?.prompt?.trimStart().startsWith('/')) void this.watchForDialog(uuid, tailer, turn)
 
     // Track the last assistant text so we can heuristically decide whether the
     // agent asked a question (→ needs_input) or the turn just ended (→ idle).
@@ -2159,6 +2201,7 @@ export class SessionManager {
         message?: { content?: Array<{ type?: string; text?: string }> }
       } | null
       if (!obj) return
+      const ended = turn.feed(obj)
 
       // Buffer the most recent assistant text block seen in this stream.
       if (obj.type === 'assistant' && Array.isArray(obj.message?.content)) {
@@ -2168,7 +2211,7 @@ export class SessionManager {
         return
       }
 
-      if (obj.type !== 'system' || obj.subtype !== 'turn_duration') return
+      if (!ended) return
       const current = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
       if (current && (current.status === 'running' || current.status === 'idle' || current.status === 'needs_input')) {
         let next: SessionStatus

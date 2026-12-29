@@ -44,7 +44,7 @@ const TRUST_PROMPT_RE = /Is this a project you|Yes, I trust this folder/
 const MENU_INTERSTITIAL_RE = /❯\s*[0-9]+\./
 // Dismissable interstitials (checkboxes, wizards, "Teach auto mode?" etc) —
 // Any pane that offers "Esc to cancel" is a modal we can Esc out of safely.
-const ESC_DISMISS_RE = /Esc to cancel|esc to (cancel|dismiss|close)/
+const ESC_DISMISS_RE = /Esc to cancel|esc to (cancel|dismiss|close|go back)/
 
 
 /** Claude Code's one-time question before Remote Control is used on a machine.
@@ -725,6 +725,11 @@ export class ClaudeAdapter implements AgentAdapter {
       await tmux.backspace(handle.tmuxName, command.length)
       return false
     })
+  }
+
+  async dialogOpen(handle: TmuxHandle): Promise<boolean> {
+    const pane = await tmux.capturePane(handle.tmuxName)
+    return !TUI_READY_RE.test(pane) && ESC_DISMISS_RE.test(pane)
   }
 
   async sendPrompt(handle: TmuxHandle, prompt: string): Promise<void> {
