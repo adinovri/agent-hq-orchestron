@@ -2,7 +2,7 @@ import type { Command } from 'commander'
 import { basename } from 'node:path'
 import pc from 'picocolors'
 import Table from 'cli-table3'
-import type { SessionMetadata } from '@agent-hq-orchestron/shared'
+import { isSessionId, type SessionMetadata } from '@agent-hq-orchestron/shared'
 import { apiRaw, apiRequest, type CommonOpts } from '../helpers/api.js'
 import { action, emit, withCommonOptions } from '../helpers/output.js'
 import { compact, parseBoolFlag, resolveUseTmux } from '../helpers/mode.js'
@@ -10,6 +10,8 @@ import { readPromptOrStdin, requirePrompt } from '../helpers/stdin.js'
 import { planAnswer } from '../helpers/answer.js'
 import { collectRepeatable, parseVarAssignments, readAttachments, writeExport } from '../helpers/files.js'
 import { assertEffort, effortHelp, type EffortEndpoint } from '../helpers/effort.js'
+
+const NAME_HELP = 'Unique name to address the session by, instead of its id'
 
 const STATUS_COLOR: Record<string, (s: string) => string> = {
   running: pc.green,
@@ -34,6 +36,7 @@ function colorStatus(s: string): string {
 function sessionEnvelope(s: SessionMetadata): Record<string, unknown> {
   return {
     id: s.id,
+    name: s.name ?? null,
     sessionUuid: s.claudeSessionUuid,
     projectId: s.projectId,
     status: s.status,
@@ -49,6 +52,25 @@ function sessionEnvelope(s: SessionMetadata): Record<string, unknown> {
  *  it asked for. */
 function coercionNote(result: { coerced?: { reason?: string } }): string {
   return result.coerced ? pc.yellow(`  (coerced to tmux: ${result.coerced.reason ?? 'headless disabled'})`) : ''
+}
+
+/**
+ * Fail when a name was asked for and the server did not apply it.
+ *
+ * An API that predates names drops the unknown field and answers 201, so
+ * without this the caller goes on to address a session by a name nobody has.
+ */
+function requireName(asked: string | undefined, result: SessionMetadata): void {
+  if (asked === undefined || result.name) return
+  throw new Error(
+    `session ${result.id} was created, but without the name "${asked}": ` +
+      'the Orchestron API is older than this CLI. Update and restart it, then use `session rename`.',
+  )
+}
+
+/** Name and id for a human line, or just the id for an unnamed session. */
+function label(s: SessionMetadata): string {
+  return s.name ? `${s.name} ${pc.dim(s.id)}` : s.id
 }
 
 /** Flags shared by spawn and the three revival verbs.
@@ -78,7 +100,7 @@ function revivalBody(opts: ModeOpts): Record<string, unknown> {
 }
 
 export function registerSession(program: Command): void {
-  const session = program.command('session').description('Manage sessions')
+  const session = program.command('session').description('Manage sessions (every <id> also takes a session name)')
 
   // ── read ────────────────────────────────────────────────────────────────
 
@@ -123,7 +145,7 @@ export function registerSession(program: Command): void {
       for (const s of sessions) {
         t.push([
           pc.gray(s.id.slice(0, 8)),
-          s.tmuxName.slice(0, 20),
+          s.name ?? pc.dim(s.tmuxName.slice(0, 20)),
           colorStatus(s.status),
           (s.useTmux ?? true) ? 'tmux' : 'headless',
           s.model ?? '—',
@@ -137,7 +159,7 @@ export function registerSession(program: Command): void {
 
   withCommonOptions(session.command('get <id>').description('Show one session record')).action(
     action(async (id: string, opts: CommonOpts) => {
-      const s = await apiRequest<SessionMetadata>(opts, `/api/sessions/${id}`)
+      const s = await apiRequest<SessionMetadata>(opts, `/api/sessions/${encodeURIComponent(id)}`)
       if (opts.json) {
         process.stdout.write(JSON.stringify({ ok: true, session: s }, null, 2) + '\n')
         return
@@ -145,6 +167,7 @@ export function registerSession(program: Command): void {
       const t = new Table()
       t.push(
         { ID: s.id },
+        { Name: s.name ?? '—' },
         { Project: s.projectId },
         { Status: colorStatus(s.status) },
         { Mode: (s.useTmux ?? true) ? 'tmux' : 'headless' },
@@ -174,6 +197,7 @@ export function registerSession(program: Command): void {
         .option('--agent <agent>', 'Agent type override')
         .option('--parent <sessionId>', 'Record this spawn as a child of another session')
         .option('--detached', 'Spawn detached (no parent tracking)')
+        .option('--name <name>', NAME_HELP)
         .option('--keep-awake', 'Prevent idle sweep for this session (padlock ON from the start)'),
     ),
     'spawn',
@@ -190,6 +214,7 @@ export function registerSession(program: Command): void {
           parent?: string
           detached?: boolean
           keepAwake?: boolean
+          name?: string
         },
       ) => {
         assertEffort(opts.effort, 'spawn')
@@ -213,6 +238,7 @@ export function registerSession(program: Command): void {
           effort: opts.effort,
           useTmux: resolveUseTmux(opts),
           keepAwake: opts.keepAwake ? true : undefined,
+          name: opts.name,
         })
 
         let result: SessionMetadata & { coerced?: { reason?: string } }
@@ -231,10 +257,11 @@ export function registerSession(program: Command): void {
           result = await apiRequest(opts, '/api/sessions', { method: 'POST', body })
         }
 
+        requireName(opts.name, result)
         emit(
           opts,
           { ...sessionEnvelope(result), coerced: result.coerced ?? null, attachments: opts.attachment.length },
-          pc.green('Session spawned: ') + result.id + coercionNote(result),
+          pc.green('Session spawned: ') + label(result) + coercionNote(result),
         )
       },
     ),
@@ -242,7 +269,7 @@ export function registerSession(program: Command): void {
 
   // ── revival ─────────────────────────────────────────────────────────────
 
-  for (const [verb, path, label] of [
+  for (const [verb, path, done] of [
     ['reopen', 'reopen', 'Reopened'],
     ['respawn', 'respawn', 'Respawned'],
   ] as const) {
@@ -262,13 +289,13 @@ export function registerSession(program: Command): void {
         assertEffort(opts.effort, 'revival')
         const result = await apiRequest<SessionMetadata & { coerced?: { reason?: string } }>(
           opts,
-          `/api/sessions/${id}/${path}`,
+          `/api/sessions/${encodeURIComponent(id)}/${path}`,
           { method: 'POST', body: revivalBody(opts) },
         )
         emit(
           opts,
           { ...sessionEnvelope(result), coerced: result.coerced ?? null },
-          pc.green(`${label}: `) + result.id + ` (${colorStatus(result.status)})` + coercionNote(result),
+          pc.green(`${done}: `) + label(result) + ` (${colorStatus(result.status)})` + coercionNote(result),
         )
       }),
     )
@@ -283,22 +310,24 @@ export function registerSession(program: Command): void {
         .command('fork <id>')
         .alias('clone')
         .description('Branch a new session off this one, sharing its harness conversation')
-        .option('--prompt <prompt>', 'Seed the fork with a new user turn (else read from stdin)'),
+        .option('--prompt <prompt>', 'Seed the fork with a new user turn (else read from stdin)')
+        .option('--name <name>', NAME_HELP),
     ),
     'revival',
   ).action(
-    action(async (id: string, opts: ModeOpts & { prompt?: string }) => {
+    action(async (id: string, opts: ModeOpts & { prompt?: string; name?: string }) => {
       assertEffort(opts.effort, 'revival')
       const prompt = await readPromptOrStdin(opts.prompt)
       const result = await apiRequest<SessionMetadata & { coerced?: { reason?: string } }>(
         opts,
-        `/api/sessions/${id}/clone`,
-        { method: 'POST', body: { ...revivalBody(opts), ...compact({ prompt }) } },
+        `/api/sessions/${encodeURIComponent(id)}/clone`,
+        { method: 'POST', body: { ...revivalBody(opts), ...compact({ prompt, name: opts.name }) } },
       )
+      requireName(opts.name, result)
       emit(
         opts,
         { ...sessionEnvelope(result), forkedFrom: id, coerced: result.coerced ?? null },
-        pc.green('Forked: ') + result.id + pc.dim(` (from ${id.slice(0, 8)})`) + coercionNote(result),
+        pc.green('Forked: ') + label(result) + pc.dim(` (from ${isSessionId(id) ? id.slice(0, 8) : id})`) + coercionNote(result),
       )
     }),
   )
@@ -319,14 +348,14 @@ export function registerSession(program: Command): void {
       .description('Soft-close a session: kill its tmux and mark it succeeded'),
   ).action(
     action(async (id: string, opts: CommonOpts) => {
-      const result = await apiRequest<SessionMetadata>(opts, `/api/sessions/${id}/archive`, { method: 'POST' })
+      const result = await apiRequest<SessionMetadata>(opts, `/api/sessions/${encodeURIComponent(id)}/archive`, { method: 'POST' })
       emit(opts, sessionEnvelope(result), pc.blue('Archived: ') + result.id + ` (${colorStatus(result.status)})`)
     }),
   )
 
   withCommonOptions(session.command('kill <id>').description('Kill a session and its descendants')).action(
     action(async (id: string, opts: CommonOpts) => {
-      const result = await apiRequest<SessionMetadata>(opts, `/api/sessions/${id}`, { method: 'DELETE' })
+      const result = await apiRequest<SessionMetadata>(opts, `/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' })
       emit(
         opts,
         result ? sessionEnvelope(result) : { id },
@@ -342,7 +371,7 @@ export function registerSession(program: Command): void {
       .description('Permanently delete the orchestron record (terminal/sleeping only; transcript stays on disk)'),
   ).action(
     action(async (id: string, opts: CommonOpts) => {
-      const result = await apiRequest<Record<string, unknown>>(opts, `/api/sessions/${id}/record`, { method: 'DELETE' })
+      const result = await apiRequest<Record<string, unknown>>(opts, `/api/sessions/${encodeURIComponent(id)}/record`, { method: 'DELETE' })
       emit(opts, { id, ...(result ?? {}) }, pc.red('Record deleted: ') + id)
     }),
   )
@@ -351,8 +380,23 @@ export function registerSession(program: Command): void {
     session.command('interrupt <id>').description('Abort the in-flight turn; the session stays alive'),
   ).action(
     action(async (id: string, opts: CommonOpts) => {
-      const result = await apiRequest<SessionMetadata>(opts, `/api/sessions/${id}/interrupt`, { method: 'POST' })
+      const result = await apiRequest<SessionMetadata>(opts, `/api/sessions/${encodeURIComponent(id)}/interrupt`, { method: 'POST' })
       emit(opts, sessionEnvelope(result), pc.yellow('Interrupted: ') + result.id + ` (${colorStatus(result.status)})`)
+    }),
+  )
+
+  withCommonOptions(
+    session
+      .command('rename <id> <name>')
+      .description('Name a session, or change its name. Not while a turn is running; the old name is never reused'),
+  ).action(
+    action(async (id: string, name: string, opts: CommonOpts) => {
+      const result = await apiRequest<SessionMetadata>(opts, `/api/sessions/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: { name },
+      })
+      if (!result.name) throw new Error('the Orchestron API is older than this CLI and ignored the name. Update and restart it.')
+      emit(opts, sessionEnvelope(result), pc.green('Renamed: ') + label(result))
     }),
   )
 
@@ -377,7 +421,7 @@ export function registerSession(program: Command): void {
       }
       const result = await apiRequest<SessionMetadata & { coerced?: { reason?: string } }>(
         opts,
-        `/api/sessions/${id}`,
+        `/api/sessions/${encodeURIComponent(id)}`,
         { method: 'PATCH', body },
       )
       emit(
@@ -401,7 +445,7 @@ export function registerSession(program: Command): void {
   ).action(
     action(async (id: string, opts: CommonOpts & { prompt?: string }) => {
       const prompt = requirePrompt(await readPromptOrStdin(opts.prompt), 'session send')
-      const result = await apiRequest<SessionMetadata>(opts, `/api/sessions/${id}/input`, {
+      const result = await apiRequest<SessionMetadata>(opts, `/api/sessions/${encodeURIComponent(id)}/input`, {
         method: 'POST',
         body: { prompt },
       })
@@ -422,11 +466,11 @@ export function registerSession(program: Command): void {
       .option('--field <name=value>', 'Answer one inquiry field (repeatable)', collectRepeatable, []),
   ).action(
     action(async (id: string, opts: CommonOpts & { choice?: string; text?: string; field: string[] }) => {
-      const current = await apiRequest<SessionMetadata>(opts, `/api/sessions/${id}`)
+      const current = await apiRequest<SessionMetadata>(opts, `/api/sessions/${encodeURIComponent(id)}`)
       const plan = planAnswer(current, { choice: opts.choice, text: opts.text, fields: opts.field })
 
       if (plan.kind === 'prompt') {
-        const result = await apiRequest<SessionMetadata>(opts, `/api/sessions/${id}/answer-prompt`, {
+        const result = await apiRequest<SessionMetadata>(opts, `/api/sessions/${encodeURIComponent(id)}/answer-prompt`, {
           method: 'POST',
           body: { index: plan.index },
         })
@@ -438,7 +482,7 @@ export function registerSession(program: Command): void {
         return
       }
 
-      const result = await apiRequest<SessionMetadata>(opts, `/api/sessions/${id}/input`, {
+      const result = await apiRequest<SessionMetadata>(opts, `/api/sessions/${encodeURIComponent(id)}/input`, {
         method: 'POST',
         body: { prompt: plan.prompt },
       })
@@ -461,9 +505,10 @@ export function registerSession(program: Command): void {
       .option('--effort <level>', effortHelp('adopt'))
       .option('--headless', 'Manage it headless')
       .option('--tmux', 'Manage it in tmux')
+      .option('--name <name>', NAME_HELP)
       .option('--dry-run', 'Validate only — do not create the record'),
   ).action(
-    action(async (harnessUuid: string, opts: ModeOpts & { project: string; dryRun?: boolean }) => {
+    action(async (harnessUuid: string, opts: ModeOpts & { project: string; dryRun?: boolean; name?: string }) => {
       assertEffort(opts.effort, 'adopt')
       const body = compact({
         projectId: opts.project,
@@ -471,6 +516,7 @@ export function registerSession(program: Command): void {
         model: opts.model,
         effort: opts.effort,
         useTmux: resolveUseTmux(opts),
+        name: opts.name,
       })
       if (opts.dryRun) {
         const check = await apiRequest<Record<string, unknown>>(opts, '/api/sessions/adopt/validate', {
@@ -485,10 +531,11 @@ export function registerSession(program: Command): void {
         '/api/sessions/adopt',
         { method: 'POST', body },
       )
+      requireName(opts.name, result)
       emit(
         opts,
         { ...sessionEnvelope(result), adoptedFrom: harnessUuid, coerced: result.coerced ?? null },
-        pc.green('Adopted: ') + result.id + pc.dim(` (harness ${harnessUuid.slice(0, 8)})`) + coercionNote(result),
+        pc.green('Adopted: ') + label(result) + pc.dim(` (harness ${harnessUuid.slice(0, 8)})`) + coercionNote(result),
       )
     }),
   )
@@ -499,9 +546,10 @@ export function registerSession(program: Command): void {
       .description('Import a session bundle (.jsonl or .tar.gz) exported from another host')
       .requiredOption('--project <projectId>', 'Project to import into')
       .option('--headless', 'Run the imported session headless')
-      .option('--tmux', 'Run the imported session in tmux'),
+      .option('--tmux', 'Run the imported session in tmux')
+      .option('--name <name>', NAME_HELP),
   ).action(
-    action(async (file: string, opts: ModeOpts & { project: string }) => {
+    action(async (file: string, opts: ModeOpts & { project: string; name?: string }) => {
       const [attachment] = await readAttachments([file])
       const form = new FormData()
       form.append('file', attachment!.blob, attachment!.name)
@@ -510,12 +558,14 @@ export function registerSession(program: Command): void {
       // spellings, and an absent field means "however this project runs".
       const useTmux = resolveUseTmux(opts)
       if (useTmux !== undefined) form.append('useTmux', String(useTmux))
+      if (opts.name !== undefined) form.append('name', opts.name)
 
       const result = await apiRequest<SessionMetadata & { coerced?: { reason?: string }; uuidRegenerated?: boolean }>(
         opts,
         '/api/sessions/import',
         { method: 'POST', rawBody: form },
       )
+      requireName(opts.name, result)
       emit(
         opts,
         {
@@ -525,7 +575,7 @@ export function registerSession(program: Command): void {
           coerced: result.coerced ?? null,
         },
         pc.green('Imported: ') +
-          result.id +
+          label(result) +
           pc.dim(` from ${basename(file)}`) +
           (result.uuidRegenerated ? pc.yellow(' (UUID collision — regenerated)') : '') +
           coercionNote(result),
@@ -541,7 +591,7 @@ export function registerSession(program: Command): void {
       .option('--format <jsonl|tar.gz>', 'Assert the expected bundle format'),
   ).action(
     action(async (id: string, opts: CommonOpts & { out: string; format?: string }) => {
-      const res = await apiRaw(opts, `/api/sessions/${id}/export`)
+      const res = await apiRaw(opts, `/api/sessions/${encodeURIComponent(id)}/export`)
       const written = await writeExport(res, opts.out, opts.format)
       emit(
         opts,

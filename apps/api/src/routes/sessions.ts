@@ -17,7 +17,8 @@ import {
   normalizeStructuredOutputTranscript,
 } from '@agent-hq-orchestron/shared'
 import { resolveClaudeTranscriptPath } from '../adapters/claude.js'
-import { SessionManager } from '../domain/session-manager.js'
+import { SessionManager, SessionBusyError, SessionRefError } from '../domain/session-manager.js'
+import { SessionNameInvalidError, SessionNameTakenError } from '../domain/session-names.js'
 
 const UPLOAD_ROOT = '/tmp/orchestron/uploads'
 
@@ -368,6 +369,15 @@ function parseCodexSqlite(codexHome: string, threadId: string): RolloutParsed {
   return { entries, lastTurnEndTs, lastUserTs, lastAssistantText, contextStats: null }
 }
 
+/** The response for a refused session name, or null when `err` is about
+ *  something else. */
+function nameRefusal(err: unknown): { status: number; body: Record<string, unknown> } | null {
+  if (err instanceof SessionNameInvalidError) return { status: 400, body: { error: err.message } }
+  if (err instanceof SessionNameTakenError) return { status: 409, body: { error: err.message, ownerId: err.ownerId } }
+  if (err instanceof SessionBusyError) return { status: 409, body: { error: err.message } }
+  return null
+}
+
 export function sessionsPlugin(
   manager: SessionManager,
   hookRunner: HookRunner,
@@ -435,6 +445,7 @@ export function sessionsPlugin(
             // default — and ultimately tmux — wins.
             useTmux: fields.useTmux === 'false' ? false : undefined,
             keepAwake: fields.keepAwake === 'true' ? true : fields.keepAwake === 'false' ? false : undefined,
+            name: fields.name || undefined,
           }
         }
       } else {
@@ -444,7 +455,19 @@ export function sessionsPlugin(
       const body = SpawnSessionBodySchema.safeParse(parsedBody)
       if (!body.success) return reply.code(400).send({ error: body.error.flatten() })
 
-      const { projectId, prompt, template, vars, parentSessionId, detached, keepAwake } = body.data
+      const { projectId, prompt, template, vars, detached, keepAwake, name } = body.data
+
+      let parentSessionId: string | undefined
+      try {
+        parentSessionId = body.data.parentSessionId && await manager.resolveRef(body.data.parentSessionId)
+        // Early, so a bad name is refused before the pre-spawn hook runs.
+        if (name !== undefined) await manager.assertNameAvailable(name)
+      } catch (err) {
+        if (err instanceof SessionRefError) return reply.code(404).send({ error: `parent: ${err.message}` })
+        const refused = nameRefusal(err)
+        if (refused) return reply.code(refused.status).send(refused.body)
+        throw err
+      }
 
       // Resolve project
       let project
@@ -534,6 +557,7 @@ export function sessionsPlugin(
 
       const session = await manager.spawn({
         projectId,
+        name,
         agentType,
         initialPrompt,
         parentSessionId,
@@ -550,7 +574,14 @@ export function sessionsPlugin(
         // applies the final `?? true`.
         useTmux: effectiveUseTmux,
         keepAwake,
+      }).catch((err: unknown) => {
+        // Lost a race for the name since the check above.
+        const refused = nameRefusal(err)
+        if (!refused) throw err
+        void reply.code(refused.status).send(refused.body)
+        return null
       })
+      if (!session) return reply
 
       // Record delegation edge if parent session provided
       if (parentSessionId) {
@@ -769,6 +800,7 @@ export function sessionsPlugin(
         model: z.string().optional(),
         effort: z.enum(['low', 'medium', 'high', 'ultra']).optional(),
         useTmux: z.boolean().optional(),
+        name: z.string().optional(),
       }).safeParse(req.body)
       if (!body.success) return reply.code(400).send({ error: body.error.flatten() })
 
@@ -816,10 +848,13 @@ export function sessionsPlugin(
           effort: body.data.effort ?? project.defaultEffort,
           harnessSessionId: body.data.harnessSessionId,
           useTmux: adoptUseTmux,
+          name: body.data.name,
         })
         const coerced = headlessCoercion(adoptCoerced)
         return reply.code(201).send(coerced ? { ...session, coerced } : session)
       } catch (err: unknown) {
+        const refused = nameRefusal(err)
+        if (refused) return reply.code(refused.status).send(refused.body)
         const msg = (err as Error).message ?? 'adopt failed'
         if (msg.includes('not supported')) return reply.code(400).send({ error: msg })
         if (msg.includes('Invalid harness')) return reply.code(400).send({ error: msg })
@@ -837,8 +872,14 @@ export function sessionsPlugin(
       const body = z.object({
         projectId: z.string().min(1),
         harnessSessionId: z.string().min(1),
+        name: z.string().optional(),
       }).safeParse(req.body)
       if (!body.success) return { ok: false, error: 'Invalid input' }
+      if (body.data.name !== undefined) {
+        try { await manager.assertNameAvailable(body.data.name) } catch (err) {
+          return { ok: false, error: (err as Error).message }
+        }
+      }
 
       let project
       try {
@@ -915,8 +956,25 @@ export function sessionsPlugin(
         effort: z.union([z.enum(['low', 'medium', 'high', 'xhigh', 'max']), z.literal('')]).optional(),
         useTmux: z.boolean().optional(),
         keepAwake: z.boolean().optional(),
+        name: z.string().optional(),
       }).safeParse(req.body ?? {})
       if (!body.success) return reply.code(400).send({ error: body.error.flatten() })
+      if (body.data.name !== undefined) {
+        // On its own: the name and the rest are allowed in different states,
+        // so a combined patch could land half of itself.
+        if (Object.keys(body.data).length > 1) {
+          return reply.code(400).send({ error: 'rename a session in a request of its own, without other fields' })
+        }
+        try {
+          return await manager.rename(uuid, body.data.name)
+        } catch (err: unknown) {
+          const refused = nameRefusal(err)
+          if (refused) return reply.code(refused.status).send(refused.body)
+          const msg = (err as Error).message ?? ''
+          if (msg.includes('not found')) return reply.code(404).send({ error: msg })
+          throw err
+        }
+      }
       // Same masking rule as spawn. A patch that leaves useTmux alone stays
       // untouched (applyHeadlessSwitch only reports a coercion for an
       // explicit `false`), so editing model or effort while the switch is
@@ -1181,7 +1239,7 @@ export function sessionsPlugin(
     // a new user turn (else just re-enters the shared context idle).
     app.post('/api/sessions/:uuid/clone', async (req, reply) => {
       const { uuid } = req.params as { uuid: string }
-      const body = revivalBody.extend({ prompt: z.string().optional() }).safeParse(req.body ?? {})
+      const body = revivalBody.extend({ prompt: z.string().optional(), name: z.string().optional() }).safeParse(req.body ?? {})
       if (!body.success) return reply.code(400).send({ error: body.error.flatten() })
 
       const sessions = await manager.list()
@@ -1202,7 +1260,7 @@ export function sessionsPlugin(
       try {
         const cloned = await manager.clone(
           uuid,
-          { workspace: project.path, configDir },
+          { workspace: project.path, configDir, name: body.data.name },
           body.data.prompt,
           project.defaultModel, project.defaultEffort,
           { model: body.data.model, effort: body.data.effort, useTmux: mode.useTmux },
@@ -1210,6 +1268,8 @@ export function sessionsPlugin(
         const coerced = headlessCoercion(mode.coerced)
         return reply.code(201).send(coerced ? { ...cloned, coerced } : cloned)
       } catch (err: unknown) {
+        const refused = nameRefusal(err)
+        if (refused) return reply.code(refused.status).send(refused.body)
         const msg = (err as Error).message ?? ''
         if (msg.includes('Session pool is full')) return reply.code(429).send({ error: msg })
         if (msg.includes('Cannot fork') || msg.includes('no transcript on disk')) {
@@ -1395,6 +1455,7 @@ export function sessionsPlugin(
       // this project runs", which is not the same as `true`. See
       // `resolveImportMode` below for the full order, bundle included.
       let useTmuxField: boolean | undefined
+      let nameField: string | undefined
       let fileBuf: Buffer | null = null
       let fileName = ''
       let fileMime = ''
@@ -1408,6 +1469,8 @@ export function sessionsPlugin(
             fileBuf = await part.toBuffer()
           } else if (part.type === 'field' && part.fieldname === 'projectId') {
             projectIdField = String(part.value ?? '')
+          } else if (part.type === 'field' && part.fieldname === 'name') {
+            nameField = String(part.value ?? '')
           } else if (part.type === 'field' && part.fieldname === 'useTmux') {
             // Multipart carries no types — everything is a string. Accept
             // only the two spellings a form produces and reject the rest
@@ -1424,6 +1487,15 @@ export function sessionsPlugin(
       }
       if (!fileBuf) return reply.code(400).send({ error: 'no file uploaded' })
       if (!projectIdField) return reply.code(400).send({ error: 'projectId field required' })
+      if (nameField !== undefined) {
+        // Before the transcript is written anywhere: adopt refusing the name
+        // at the end would leave an orphaned file behind.
+        try { await manager.assertNameAvailable(nameField) } catch (err) {
+          const refused = nameRefusal(err)
+          if (refused) return reply.code(refused.status).send(refused.body)
+          throw err
+        }
+      }
 
       let project
       try {
@@ -1580,6 +1652,7 @@ export function sessionsPlugin(
             effort: project.defaultEffort,
             harnessSessionId: destUuid,
             useTmux: jsonlUseTmux,
+            name: nameField,
           })
           const coerced = headlessCoercion(jsonlCoerced)
           return reply.code(201).send({
@@ -1750,6 +1823,7 @@ export function sessionsPlugin(
             effort: project.defaultEffort,
             harnessSessionId: destUuid,
             useTmux: bundleMode,
+            name: nameField,
           })
           const coerced = headlessCoercion(bundleCoerced)
           return reply.code(201).send({

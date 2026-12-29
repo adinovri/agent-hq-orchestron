@@ -15,7 +15,12 @@ import {
   ORCHESTRON_RESULT_SCHEMA_JSON,
   textAsksQuestion,
   isCoercedInquiry,
+  buildSessionName,
+  isSessionId,
+  sessionNameKey,
+  sessionNameLookupKeys,
 } from '@agent-hq-orchestron/shared'
+import { SessionNameInvalidError, SessionNameLedger, SessionNameTakenError } from './session-names.js'
 import type { AdapterRegistry } from '../adapters/registry.js'
 import { TranscriptTailer } from '../streaming/transcript-tailer.js'
 
@@ -53,6 +58,22 @@ function handleFor(session: SessionMetadata): TmuxHandle {
     claudeUuid: session.claudeSessionUuid,
     jsonlPath: session.jsonlPath,
     headless: !resolveUseTmux(session.useTmux),
+  }
+}
+
+/** A session id or name that leads nowhere. */
+export class SessionRefError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'SessionRefError'
+  }
+}
+
+/** Rename asked for while the session is mid-turn or still starting. */
+export class SessionBusyError extends Error {
+  constructor(status: SessionStatus) {
+    super(`Cannot rename session while it is ${status}. Wait for the turn to end, or interrupt it first.`)
+    this.name = 'SessionBusyError'
   }
 }
 
@@ -642,6 +663,8 @@ export interface SessionManagerConfig {
    *  anything internal). Omitted means enabled, so existing callers and
    *  every unit test keep the pre-flag behaviour. */
   enableHeadlessMode?: boolean
+  /** Prefix for session names — see `instanceLabel` in the server config. */
+  instanceLabel?: string
 }
 
 export class SessionManager {
@@ -655,6 +678,8 @@ export class SessionManager {
   private readonly sharedCodexMemoryDir: string
   private readonly headlessStructuredOutput: boolean
   private readonly headlessEnabled: boolean
+  private readonly instanceLabel: string | undefined
+  private readonly names: SessionNameLedger
   private readonly busyPollMs: number
   private readonly busyMaxAgeMs: number
   // Optional — needed only for the wake-up path (sleeping → spawning). Kept
@@ -696,6 +721,77 @@ export class SessionManager {
     this.headlessStructuredOutput = config.headlessStructuredOutput ?? DEFAULT_HEADLESS_STRUCTURED_OUTPUT
     // Unset means enabled — see SessionManagerConfig.
     this.headlessEnabled = config.enableHeadlessMode ?? true
+    this.instanceLabel = config.instanceLabel
+    this.names = new SessionNameLedger(config.dataDir, () => this.list())
+  }
+
+  // ── Names ─────────────────────────────────────────────────────────
+
+  /** Session id for an id or a name. Never matches part of a name: a prompt
+   *  delivered to the wrong session is worse than a failed lookup. */
+  async resolveRef(ref: string): Promise<string> {
+    if (isSessionId(ref)) return ref
+    for (const key of sessionNameLookupKeys(ref, this.instanceLabel)) {
+      const entry = await this.names.find(key)
+      if (!entry) continue
+      const session = await readJson<SessionMetadata | null>(this.sessionPath(entry.sessionId), null)
+      if (!session) throw new SessionRefError(`Session not found: "${entry.name}" was deleted`)
+      if (!session.name || sessionNameKey(session.name) !== key) {
+        throw new SessionRefError(`Session not found: "${entry.name}" is now called "${session.name ?? session.id}"`)
+      }
+      return session.id
+    }
+    throw new SessionRefError(`Session not found: ${ref}`)
+  }
+
+  private fullName(raw: string): string {
+    const built = buildSessionName(raw, this.instanceLabel)
+    if (!built.ok) throw new SessionNameInvalidError(built.error)
+    return built.name
+  }
+
+  /** Throws unless `raw` could be given to a new session right now. For
+   *  callers with work to do before the session exists; the claim that counts
+   *  is still the one made when it is created. */
+  async assertNameAvailable(raw: string): Promise<void> {
+    const name = this.fullName(raw)
+    const owner = await this.names.find(sessionNameKey(name))
+    if (owner) throw new SessionNameTakenError(owner.name, owner.sessionId)
+  }
+
+  /** Claim `raw` for a session about to be created, and give it back if
+   *  creating it fails. The claim comes first so that a clash is refused
+   *  before any agent process has been started. */
+  private async withNewName<T>(raw: string | undefined, sessionId: string, create: (name: string | undefined) => Promise<T>): Promise<T> {
+    if (raw === undefined) return create(undefined)
+    const name = this.fullName(raw)
+    await this.names.claim(name, sessionId)
+    try {
+      return await create(name)
+    } catch (err) {
+      const exists = await readJson<SessionMetadata | null>(this.sessionPath(sessionId), null)
+      if (!exists) await this.names.release(name, sessionId)
+      throw err
+    }
+  }
+
+  /** Name a session, or change the name it has. The old name stays spent. */
+  async rename(uuid: string, raw: string): Promise<SessionMetadata> {
+    return this.withLock(`uuid:${uuid}`, async () => {
+      const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
+      if (!session) throw new Error(`Session not found: ${uuid}`)
+      const name = this.fullName(raw)
+      const MOVING: SessionStatus[] = ['spawning', 'waiting', 'running', 'busy']
+      if (MOVING.includes(session.status)) throw new SessionBusyError(session.status)
+      await this.names.claim(name, uuid)
+      return this.withLock(`state:${uuid}`, async () => {
+        const fresh = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
+        if (!fresh) throw new Error(`Session not found: ${uuid}`)
+        const updated: SessionMetadata = { ...fresh, name }
+        await writeJson(this.sessionPath(uuid), updated)
+        return updated
+      })
+    })
   }
 
   /**
@@ -1005,6 +1101,10 @@ export class SessionManager {
     }
 
     const uuid = crypto.randomUUID()
+    return this.withNewName(spawnConfig.name, uuid, (name) => this.launchSpawn(uuid, name, spawnConfig))
+  }
+
+  private async launchSpawn(uuid: string, name: string | undefined, spawnConfig: SpawnConfig): Promise<SessionMetadata> {
     const adapter = this.registry.getOrThrow(spawnConfig.agentType)
     const mcpConfigPath = await this.ensureSessionMcpConfig(uuid, spawnConfig.agentType)
     const mcpConfigInline = spawnConfig.agentType === 'codex'
@@ -1046,6 +1146,7 @@ export class SessionManager {
     const now = new Date().toISOString()
     const session: SessionMetadata = {
       id: uuid,
+      name,
       projectId: spawnConfig.projectId,
       agentType: spawnConfig.agentType,
       model: spawnConfig.model,
@@ -1538,8 +1639,11 @@ export class SessionManager {
       }
 
       // Persist new tmux + jsonl path only after TUI is confirmed ready.
+      // From a fresh read: `session` is as old as the cold start took, and a
+      // sleeping session can be renamed in the meantime.
+      const latest = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
       await writeJson(this.sessionPath(uuid), {
-        ...session,
+        ...(latest ?? session),
         tmuxName: handle.tmuxName,
         jsonlPath: handle.jsonlPath,
         status: 'spawning',
@@ -2357,6 +2461,15 @@ export class SessionManager {
     uuid: string,
     patch: { model?: string; effort?: import('@agent-hq-orchestron/shared').EffortLevel | ''; useTmux?: boolean; keepAwake?: boolean },
   ): Promise<SessionMetadata> {
+    // The state lock, because this rewrites the whole record: without it an
+    // edit racing a status change or a rename puts the old value back.
+    return this.withLock(`state:${uuid}`, () => this._updateMetadataUnlocked(uuid, patch))
+  }
+
+  private async _updateMetadataUnlocked(
+    uuid: string,
+    patch: { model?: string; effort?: import('@agent-hq-orchestron/shared').EffortLevel | ''; useTmux?: boolean; keepAwake?: boolean },
+  ): Promise<SessionMetadata> {
     const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
     if (!session) throw new Error(`Session not found: ${uuid}`)
     // Editable whenever no live process is bound to the current values.
@@ -2711,6 +2824,8 @@ export class SessionManager {
      *  folded in the project default by the time they call. Runs through
      *  the global switch. */
     useTmux?: boolean
+    /** Name for the new record, before the instance label is applied. */
+    name?: string
   }): Promise<SessionMetadata> {
     return this.withLock(`adopt:${config.harnessSessionId}`, () => this._adoptUnlocked(config))
   }
@@ -2727,6 +2842,7 @@ export class SessionManager {
      *  record — same field for both harnesses. */
     harnessSessionId: string
     useTmux?: boolean
+    name?: string
   }): Promise<SessionMetadata> {
     const active = await this.countActiveSessions()
     if (active >= this.maxConcurrent) throw new PoolFullError(this.maxConcurrent)
@@ -2811,6 +2927,25 @@ export class SessionManager {
     const effectiveModel = filterModelForHarness(config.model, config.agentType)
 
     const uuid = crypto.randomUUID()
+    return this.withNewName(config.name, uuid, (name) =>
+      this.launchAdopt(uuid, name, { ...config, initialPrompt, expectedJsonlPath, effectiveConfigDir, effectiveModel }))
+  }
+
+  private async launchAdopt(uuid: string, name: string | undefined, config: {
+    projectId: string
+    agentType: import('@agent-hq-orchestron/shared').AgentType
+    workspace: string
+    configDir?: string
+    model?: string
+    effort?: import('@agent-hq-orchestron/shared').EffortLevel
+    harnessSessionId: string
+    useTmux?: boolean
+    initialPrompt: string
+    expectedJsonlPath: string
+    effectiveConfigDir?: string
+    effectiveModel?: string
+  }): Promise<SessionMetadata> {
+    const { initialPrompt, expectedJsonlPath, effectiveConfigDir, effectiveModel } = config
     // Through the masked resolver like every other spawn decision, so the
     // global switch reaches adopt too — including the callers that never
     // pass a body, such as the import route.
@@ -2819,6 +2954,7 @@ export class SessionManager {
     const now = new Date().toISOString()
     const record: SessionMetadata = {
       id: uuid,
+      name,
       projectId: config.projectId,
       agentType: config.agentType,
       model: config.model,
@@ -3114,11 +3250,11 @@ export class SessionManager {
    * original's Claude conversation (via --resume). Creates a new orchestron
    * UUID + new tmux; original session record is untouched.
    */
-  async clone(uuid: string, spawnConfig: Pick<SpawnConfig, 'workspace' | 'configDir'>, extraPrompt?: string, fallbackModel?: string, fallbackEffort?: import('@agent-hq-orchestron/shared').EffortLevel, overrides?: { model?: string; effort?: import('@agent-hq-orchestron/shared').EffortLevel; useTmux?: boolean }): Promise<SessionMetadata> {
+  async clone(uuid: string, spawnConfig: Pick<SpawnConfig, 'workspace' | 'configDir' | 'name'>, extraPrompt?: string, fallbackModel?: string, fallbackEffort?: import('@agent-hq-orchestron/shared').EffortLevel, overrides?: { model?: string; effort?: import('@agent-hq-orchestron/shared').EffortLevel; useTmux?: boolean }): Promise<SessionMetadata> {
     return this.withLock(`uuid:${uuid}`, () => this._cloneUnlocked(uuid, spawnConfig, extraPrompt, fallbackModel, fallbackEffort, overrides))
   }
 
-  private async _cloneUnlocked(uuid: string, spawnConfig: Pick<SpawnConfig, 'workspace' | 'configDir'>, extraPrompt?: string, fallbackModel?: string, fallbackEffort?: import('@agent-hq-orchestron/shared').EffortLevel, overrides?: { model?: string; effort?: import('@agent-hq-orchestron/shared').EffortLevel; useTmux?: boolean }): Promise<SessionMetadata> {
+  private async _cloneUnlocked(uuid: string, spawnConfig: Pick<SpawnConfig, 'workspace' | 'configDir' | 'name'>, extraPrompt?: string, fallbackModel?: string, fallbackEffort?: import('@agent-hq-orchestron/shared').EffortLevel, overrides?: { model?: string; effort?: import('@agent-hq-orchestron/shared').EffortLevel; useTmux?: boolean }): Promise<SessionMetadata> {
     const active = await this.countActiveSessions()
     if (active >= this.maxConcurrent) {
       throw new PoolFullError(this.maxConcurrent)
@@ -3179,6 +3315,19 @@ export class SessionManager {
     const effectiveEffort = overrides?.effort ?? original.effort ?? fallbackEffort
 
     const newUuid = crypto.randomUUID()
+    return this.withNewName(spawnConfig.name, newUuid, (name) =>
+      this.launchClone(newUuid, name, original, spawnConfig, extraPrompt, { effectiveModel, effectiveEffort, targetUseTmux }))
+  }
+
+  private async launchClone(
+    newUuid: string,
+    name: string | undefined,
+    original: SessionMetadata,
+    spawnConfig: Pick<SpawnConfig, 'workspace' | 'configDir'>,
+    extraPrompt: string | undefined,
+    resolved: { effectiveModel?: string; effectiveEffort?: import('@agent-hq-orchestron/shared').EffortLevel; targetUseTmux: boolean },
+  ): Promise<SessionMetadata> {
+    const { effectiveModel, effectiveEffort, targetUseTmux } = resolved
     const adapter = this.registry.getOrThrow(original.agentType)
     await this.ensureMemorySymlink(original.agentType, spawnConfig.configDir ?? original.configDir, spawnConfig.workspace)
     // Fresh MCP config keyed to the CLONE's uuid so its ORCHESTRON_SESSION_ID
@@ -3188,6 +3337,7 @@ export class SessionManager {
     const now = new Date().toISOString()
     const baseRecord = {
       id: newUuid,
+      name,
       projectId: original.projectId,
       agentType: original.agentType,
       model: effectiveModel,

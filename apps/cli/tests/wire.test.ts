@@ -343,6 +343,46 @@ describe('session mutations hit the right endpoint with the right body', () => {
   })
 })
 
+describe('session names', () => {
+  const NAMED = { ...SESSION, name: 'vps-report' }
+
+  it('spawn sends the name and reports the one the server stored', async () => {
+    routes = { 'POST /api/sessions': [201, NAMED] }
+    const r = await cli(['session', 'spawn', '--project', SESSION.projectId, '--prompt', 'x', '--name', 'report'])
+    expect(bodyOf(r.requests[0]!)['name']).toBe('report')
+    expect(r.json).toMatchObject({ ok: true, name: 'vps-report' })
+  })
+
+  it('spawn fails loudly when an older server dropped the name', async () => {
+    routes = { 'POST /api/sessions': [201, SESSION] }
+    const r = await cli(['session', 'spawn', '--project', SESSION.projectId, '--prompt', 'x', '--name', 'report'])
+    expect(r.code).not.toBe(0)
+    expect(String(r.json['error'])).toContain(S)
+  })
+
+  it('fork and import carry a name too', async () => {
+    routes = { [`POST /api/sessions/${S}/clone`]: [201, NAMED], 'POST /api/sessions/import': [201, NAMED] }
+    const fork = await cli(['session', 'fork', S, '--prompt', 'x', '--name', 'report'])
+    expect(bodyOf(fork.requests[0]!)['name']).toBe('report')
+    const file = path.join(dataDir, 'b.jsonl')
+    fs.writeFileSync(file, '{}')
+    const imported = await cli(['session', 'import', file, '--project', SESSION.projectId, '--name', 'report'])
+    expect(imported.requests[0]!.body).toMatch(/name="name"\r\n\r\nreport/)
+  })
+
+  it('rename PATCHes the name alone', async () => {
+    routes = { 'PATCH /api/sessions/report': [200, NAMED] }
+    const r = await cli(['session', 'rename', 'report', 'taxes'])
+    expect(bodyOf(r.requests[0]!)).toEqual({ name: 'taxes' })
+  })
+
+  it('takes a name, spaces and all, where an id goes', async () => {
+    routes = { 'POST /api/sessions/tax%20report/input': [200, NAMED] }
+    const r = await cli(['session', 'send', 'tax report', '--prompt', 'go'])
+    expect(r.json).toMatchObject({ ok: true, id: S, name: 'vps-report' })
+  })
+})
+
 describe('session answer picks the mechanism off the record', () => {
   it('a tmux selector is answered by index', async () => {
     routes = {

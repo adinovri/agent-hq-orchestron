@@ -21,6 +21,11 @@ export interface TokenUsage {
 
 export interface SessionMetadata {
   id: string
+  /** Unique alias for `id` on this instance, accepted wherever the id is.
+   *  Absent on sessions nobody named and on records that predate names.
+   *  Change it only through SessionManager.rename, which keeps the name
+   *  ledger in step. */
+  name?: string
   projectId: string
   agentType: AgentType
   model?: string
@@ -248,6 +253,8 @@ export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
 
 export interface SpawnConfig {
   projectId: string
+  /** Requested session name, before the instance label is applied. */
+  name?: string
   agentType: AgentType
   initialPrompt: string
   parentSessionId?: string

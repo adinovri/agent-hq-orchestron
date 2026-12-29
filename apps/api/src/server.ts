@@ -27,6 +27,7 @@ import { projectsPlugin } from './routes/projects.js'
 import { sessionsPlugin } from './routes/sessions.js'
 import { delegationPlugin } from './routes/delegation.js'
 import { streamPlugin } from './routes/stream.js'
+import { sessionRefPlugin } from './routes/session-ref.js'
 import { SnapshotService } from './domain/snapshot-service.js'
 import { scanOrphans } from './startup/orphan-scanner.js'
 import { MetricsCollector } from './domain/metrics-collector.js'
@@ -83,6 +84,7 @@ const sessionManager = new SessionManager({
   // makes the manager itself coerce at the spawn boundary, which is what
   // catches respawn and any other path that never sees a body.
   enableHeadlessMode: config.enableHeadlessMode,
+  instanceLabel: config.instanceLabel,
   // Every claude spawn/reopen/clone/respawn ensures the per-workspace
   // memory dir is a symlink to this shared pool. Matches the manual layout
   // Adi already uses for CLI sessions. Set env ORCHESTRON_SHARED_MEMORY_DIR=''
@@ -304,6 +306,7 @@ fastify.get('/api/health/detail', async () => {
     // viewer the wrong number, and the amber "about to sleep" warning never
     // fired at all below a 10-minute timeout.
     idleTimeoutMs: config.idleTimeoutMs,
+    instanceLabel: config.instanceLabel ?? null,
   }
 })
 
@@ -373,6 +376,8 @@ fastify.get('/api/version', async () => {
 // load balancer polls, so it must exist for real and not only in a fixture.
 await fastify.register(readinessPlugin(config, registry))
 await fastify.register(projectsPlugin(projectRegistry))
+// After auth, before the routes it rewrites the params of.
+await fastify.register(sessionRefPlugin(sessionManager))
 await fastify.register(sessionsPlugin(sessionManager, hookRunner, templateResolver, delegationTracker, projectRegistry, { enableHeadlessMode: config.enableHeadlessMode }))
 await fastify.register(delegationPlugin(delegationTracker, sessionManager))
 await fastify.register(streamPlugin(sessionManager, config.dataDir))

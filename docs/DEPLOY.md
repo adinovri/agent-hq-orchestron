@@ -173,8 +173,14 @@ Schema (from `packages/shared/src/config.ts`):
 | `adapters.opencode` | bool | `false` | — |
 | `logLevel` | `error \| warn \| info \| debug` | `info` | `ORCHESTRON_LOG_LEVEL` |
 | `idleTimeoutMs` | int ≥ 0 | `900000` (15 min) | `ORCHESTRON_IDLE_TIMEOUT_MS` |
+| `instanceLabel` | string? | none | `ORCHESTRON_INSTANCE_LABEL` |
 | `enableHeadlessMode` | bool | `true` | — |
 | `headlessStructuredOutput` | bool | `true` | — |
+
+`instanceLabel` is a short name for this host, e.g. `vps`. It goes in front of
+every new session name (`report` becomes `vps-report`), which keeps names
+apart when you run Orchestron on more than one machine. Changing it later does
+not rename existing sessions.
 
 Fields **not** in `config.json` (env-only): `ORCHESTRON_SHARED_MEMORY_DIR`,
 `ORCHESTRON_SHARED_CODEX_MEMORY_DIR` — set on the API service unit
