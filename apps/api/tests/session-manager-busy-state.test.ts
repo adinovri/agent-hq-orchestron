@@ -81,7 +81,7 @@ describe('probePaneDescendants', () => {
   it('returns hasBg=false when tmux list-panes fails', async () => {
     const mgr = makeManager(makeAdapter())
     // No tmux running in test env — exec will fail
-    const result = await mgr.probePaneDescendants('nonexistent-pane')
+    const result = await mgr.probePaneDescendants('nonexistent-pane', 'claude')
     expect(result.hasBg).toBe(false)
     expect(result.samples).toEqual([])
   })
@@ -224,6 +224,21 @@ describe('busy cap guardrail (_doBusyPollTick)', () => {
     // Poll should have been re-armed
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     expect((mgr as any).busyPollers.has(id)).toBe(true)
+  })
+
+  it('leaves the session alone when a prompt came in during the look', async () => {
+    const mgr = makeManager(makeAdapter(), { busyPollMs: 999_999, busyMaxAgeMs: 24 * 60 * 60 * 1000 })
+    const id = 'cccccccc-0000-0000-0000-000000000005'
+    seedSession(id, { status: 'busy' })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    vi.spyOn(mgr as any, 'probePaneDescendants').mockImplementation(async () => {
+      await mgr.transition(id, 'running')
+      return { hasBg: false, samples: [] }
+    })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await (mgr as any)._doBusyPollTick(id, 'mock-session', Date.now())
+    const rec = JSON.parse(fs.readFileSync(path.join(tmpDir, 'sessions', `${id}.json`), 'utf8')) as SessionMetadata
+    expect(rec.status).toBe('running')
   })
 
   it('no-ops when session is no longer busy', async () => {
