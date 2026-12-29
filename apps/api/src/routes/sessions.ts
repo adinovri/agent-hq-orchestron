@@ -133,6 +133,7 @@ export function parseClaudeRollout(raw: string): RolloutParsed {
       type?: string
       subtype?: string
       timestamp?: string
+      isMeta?: boolean
       message?: {
         content?: string | Array<{ type?: string; text?: string; name?: string; input?: unknown; content?: string | Array<{ text?: string }> }>
         usage?: {
@@ -149,6 +150,10 @@ export function parseClaudeRollout(raw: string): RolloutParsed {
       compactionCount += 1
       if (ev.timestamp) lastCompactedAt = ev.timestamp
     }
+    // What Claude writes for itself after `/rename`. Nobody said it and no
+    // turn follows, so it is neither a message nor a turn start.
+    if (ev.type === 'user' && ev.isMeta && typeof ev.message?.content === 'string'
+      && ev.message.content.startsWith('<system-reminder>\nThe user named this session')) continue
     if (ev.type === 'user' && typeof ev.message?.content === 'string' && ev.timestamp) lastUserTs = ev.timestamp
     if (ev.type === 'assistant' && ev.message?.usage) {
       assistantTurns += 1

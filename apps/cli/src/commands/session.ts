@@ -391,12 +391,17 @@ export function registerSession(program: Command): void {
       .description('Name a session, or change its name. Not while a turn is running; the old name is never reused'),
   ).action(
     action(async (id: string, name: string, opts: CommonOpts) => {
-      const result = await apiRequest<SessionMetadata>(opts, `/api/sessions/${encodeURIComponent(id)}`, {
+      const result = await apiRequest<SessionMetadata & { renamePending?: boolean }>(opts, `/api/sessions/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         body: { name },
       })
       if (!result.name) throw new Error('the Orchestron API is older than this CLI and ignored the name. Update and restart it.')
-      emit(opts, sessionEnvelope(result), pc.green('Renamed: ') + label(result))
+      const pending = result.renamePending ? pc.yellow('  (Claude shows the new name after the next reopen)') : ''
+      emit(
+        opts,
+        { ...sessionEnvelope(result), renamePending: result.renamePending ?? false },
+        pc.green('Renamed: ') + label(result) + pending,
+      )
     }),
   )
 

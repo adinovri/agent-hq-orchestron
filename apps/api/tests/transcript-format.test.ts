@@ -223,4 +223,19 @@ describe('parseClaudeRollout — list-form user content', () => {
     ].join('\n')
     expect(parseClaudeRollout(jsonl).lastUserTs).toBe('2026-09-10T00:00:00.000Z')
   })
+
+  it('leaves out the note Claude writes to itself after a rename', () => {
+    // From 2.1.358. Shown as a user turn it would put words in the operator's
+    // mouth, and as the last user record it would look like a turn under way.
+    const jsonl = [
+      '{"type":"user","timestamp":"2026-12-29T14:44:00.000Z","message":{"content":"hello"}}',
+      '{"type":"system","subtype":"turn_duration","timestamp":"2026-12-29T14:44:05.000Z"}',
+      '{"type":"custom-title","customTitle":"vps-three"}',
+      '{"type":"system","subtype":"local_command","timestamp":"2026-12-29T14:44:14.880Z","content":"<command-name>/rename</command-name>"}',
+      '{"type":"user","isMeta":true,"timestamp":"2026-12-29T14:44:14.879Z","message":{"role":"user","content":"<system-reminder>\\nThe user named this session \\"vps-three\\". This may indicate the session\'s focus or intent.\\n</system-reminder>"}}',
+    ].join('\n')
+    const p = parseClaudeRollout(jsonl)
+    expect(p.entries.map((e) => e.content)).toEqual(['hello'])
+    expect(p.lastUserTs).toBe('2026-12-29T14:44:00.000Z')
+  })
 })

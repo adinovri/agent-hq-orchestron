@@ -27,7 +27,9 @@ file-based storage) as a TypeScript + Node.js + Next.js web app.
   rename it later (`orchestron session rename`), and use that name anywhere
   the CLI or API takes a session id: `orchestron session reopen tax-report`.
   A name belongs to its session for good — archiving, renaming or deleting
-  the session never frees it for another one. See
+  the session never frees it for another one. The Claude session inside gets
+  the same name, so it is also what you see in the prompt box, the terminal
+  title and `/resume`. See
   [Session names](docs/USAGE.md#session-names).
 - **Headless mode (opt-in)** — untick *Use tmux* on a spawn (or set the
   project default) and the session runs without an interactive TUI: each

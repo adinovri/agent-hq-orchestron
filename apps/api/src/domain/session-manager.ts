@@ -4,7 +4,7 @@ import path from 'node:path'
 import os from 'node:os'
 import Database from 'better-sqlite3'
 import { writeJson, readJson, listDir } from '@agent-hq-orchestron/file-store'
-import type { SessionMetadata, SessionStatus, SpawnConfig, TmuxHandle, HeadlessResult } from '@agent-hq-orchestron/shared'
+import type { SessionMetadata, SessionStatus, SpawnConfig, ResumeConfig, TmuxHandle, HeadlessResult } from '@agent-hq-orchestron/shared'
 import {
   resolveUseTmux,
   applyHeadlessSwitch,
@@ -59,6 +59,15 @@ function handleFor(session: SessionMetadata): TmuxHandle {
     jsonlPath: session.jsonlPath,
     headless: !resolveUseTmux(session.useTmux),
   }
+}
+
+/**
+ * What every launch of an agent takes from its session record, whichever of
+ * the spawn, wake, reopen, respawn, fork, adopt or retry paths does it. Kept
+ * in one place so that no path can start a process without them.
+ */
+function launchFields(record: Pick<SessionMetadata, 'name'>): Pick<ResumeConfig, 'name'> {
+  return { name: record.name }
 }
 
 /** A session id or name that leads nowhere. */
@@ -744,6 +753,12 @@ export class SessionManager {
     throw new SessionRefError(`Session not found: ${ref}`)
   }
 
+  /** The record as it is now, for launches that happen a while after it was
+   *  first read. Empty if it was deleted in the meantime. */
+  private async launchRecord(uuid: string): Promise<Pick<SessionMetadata, 'name'>> {
+    return await readJson<SessionMetadata | null>(this.sessionPath(uuid), null) ?? {}
+  }
+
   private fullName(raw: string): string {
     const built = buildSessionName(raw, this.instanceLabel)
     if (!built.ok) throw new SessionNameInvalidError(built.error)
@@ -775,8 +790,27 @@ export class SessionManager {
     }
   }
 
-  /** Name a session, or change the name it has. The old name stays spent. */
-  async rename(uuid: string, raw: string): Promise<SessionMetadata> {
+  /** False only when an agent is running and did not take the name. */
+  private async renameLive(session: SessionMetadata, name: string): Promise<boolean> {
+    const live = resolveUseTmux(session.useTmux) && (session.status === 'idle' || session.status === 'needs_input')
+    const adapter = this.registry.getOrThrow(session.agentType)
+    if (!live || !adapter.rename) return true
+    // A dialog is open in the pane: typing would answer it.
+    if (session.pendingPrompt) return false
+    return adapter.rename(handleFor(session), name).catch((err: unknown) => {
+      console.warn(`[session-manager] live rename failed for ${session.id}: ${(err as Error).message}`)
+      return false
+    })
+  }
+
+  /**
+   * Name a session, or change the name it has. The old name stays spent.
+   *
+   * A live agent is told right away. When it can't be, the result carries
+   * `renamePending` and the agent gets the name at its next launch. That flag
+   * is for the caller only and is not stored.
+   */
+  async rename(uuid: string, raw: string): Promise<SessionMetadata & { renamePending?: true }> {
     return this.withLock(`uuid:${uuid}`, async () => {
       const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
       if (!session) throw new Error(`Session not found: ${uuid}`)
@@ -784,13 +818,14 @@ export class SessionManager {
       const MOVING: SessionStatus[] = ['spawning', 'waiting', 'running', 'busy']
       if (MOVING.includes(session.status)) throw new SessionBusyError(session.status)
       await this.names.claim(name, uuid)
-      return this.withLock(`state:${uuid}`, async () => {
+      const updated = await this.withLock(`state:${uuid}`, async () => {
         const fresh = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
         if (!fresh) throw new Error(`Session not found: ${uuid}`)
-        const updated: SessionMetadata = { ...fresh, name }
-        await writeJson(this.sessionPath(uuid), updated)
-        return updated
+        const renamed: SessionMetadata = { ...fresh, name }
+        await writeJson(this.sessionPath(uuid), renamed)
+        return renamed
       })
+      return await this.renameLive(updated, name) ? updated : { ...updated, renamePending: true }
     })
   }
 
@@ -1133,7 +1168,7 @@ export class SessionManager {
     await this.ensureMemorySymlink(spawnConfig.agentType, effectiveConfigDir, spawnConfig.workspace)
     const outputSchemaPath = await this.ensureOutputSchemaPath(useTmux)
     const spawnedAt = Date.now()
-    const handle = await adapter.spawn({ ...spawnConfig, useTmux, model: effectiveModel, configDir: effectiveConfigDir, mcpConfigPath, mcpConfigInline, outputSchemaPath })
+    const handle = await adapter.spawn({ ...spawnConfig, ...launchFields({ name }), useTmux, model: effectiveModel, configDir: effectiveConfigDir, mcpConfigPath, mcpConfigInline, outputSchemaPath })
 
     // Codex thread_id capture happens async in completeSpawn() via SQLite
     // (see captureCodexThreadId call after sendPrompt). We used to block here
@@ -1232,7 +1267,7 @@ export class SessionManager {
         console.warn(`[session-manager] tmux pane died for ${uuid}, respawning (attempt ${attempt + 1}/${MAX_ATTEMPTS})`)
         // Clean up dead tmux (best-effort) and respawn with fresh claude UUID.
         await adapter.kill(currentHandle).catch(() => {})
-        const newHandle = await adapter.spawn(spawnConfig)
+        const newHandle = await adapter.spawn({ ...spawnConfig, ...launchFields(await this.launchRecord(uuid)) })
         currentHandle = newHandle
 
         // Update the session record with the new tmux/claude handles.
@@ -1528,6 +1563,7 @@ export class SessionManager {
     const outputSchemaPath = await this.ensureOutputSchemaPath(false)
 
     const handle = await adapter.resume(session.claudeSessionUuid, {
+      ...launchFields(await this.launchRecord(uuid)),
       workspace,
       // Must be the SAME configDir the session was spawned with: the harness
       // finds a conversation by scanning that dir and nothing else, so a
@@ -1610,6 +1646,7 @@ export class SessionManager {
         try {
           const mcpConfigPath = await this.ensureSessionMcpConfig(uuid)
           handle = await adapter.resume(session.claudeSessionUuid, {
+            ...launchFields(await this.launchRecord(uuid)),
             workspace: proj.path,
             configDir: session.configDir,   // wake-up must use SAME configDir as spawn
             model: session.model ?? proj.defaultModel,
@@ -2644,7 +2681,7 @@ export class SessionManager {
     if (!session) throw new Error(`Session not found: ${uuid}`)
 
     const adapter = this.registry.getOrThrow(session.agentType)
-    await adapter.resume(session.claudeSessionUuid, { workspace })
+    await adapter.resume(session.claudeSessionUuid, { ...launchFields(session), workspace })
     return session
   }
 
@@ -2703,6 +2740,7 @@ export class SessionManager {
     const outputSchemaPath = await this.ensureOutputSchemaPath(useTmux)
 
     const handle = await adapter.spawn({
+      ...launchFields(session),
       projectId: session.projectId,
       agentType: session.agentType,
       initialPrompt: session.initialPrompt,
@@ -2997,6 +3035,7 @@ export class SessionManager {
     const adapter = this.registry.getOrThrow(config.agentType)
     const mcpConfigPath = await this.ensureSessionMcpConfig(uuid, config.agentType)
     const handle = await adapter.resume(config.harnessSessionId, {
+      ...launchFields(record),
       workspace: config.workspace,
       configDir: config.configDir,
       model: effectiveModel,
@@ -3142,6 +3181,7 @@ export class SessionManager {
     // Regenerate MCP config on every reopen so token/URL updates take effect.
     const mcpConfigPath = await this.ensureSessionMcpConfig(uuid)
     const handle = await adapter.resume(session.claudeSessionUuid, {
+      ...launchFields(session),
       workspace,
       configDir,
       model: effectiveModel,
@@ -3220,6 +3260,7 @@ export class SessionManager {
         await adapter.kill(currentHandle).catch(() => {})
         const mcpConfigPath = await this.ensureSessionMcpConfig(uuid)
         const fresh = await adapter.resume(resumeCtx.claudeSessionUuid, {
+          ...launchFields(await this.launchRecord(uuid)),
           workspace: resumeCtx.workspace,
           configDir: resumeCtx.configDir,
           model: resumeCtx.model,
@@ -3398,6 +3439,7 @@ export class SessionManager {
     // Spawn via adapter.resume — reuses the ORIGINAL claudeSessionUuid so
     // Claude loads that context. Fresh tmux name.
     const handle = await adapter.resume(original.claudeSessionUuid, {
+      ...launchFields(baseRecord),
       workspace: spawnConfig.workspace,
       configDir: spawnConfig.configDir,
       model: effectiveModel,

@@ -60,6 +60,18 @@ export async function pasteBuffer(sessionName: string): Promise<void> {
   await execFile('tmux', ['paste-buffer', '-t', sessionName])
 }
 
+/** Paste through a buffer of the session's own, bracketed where the program
+ *  asks for it. The unnamed buffer `setBuffer` fills is shared by the whole
+ *  tmux server, so another session's prompt can land in it before the paste. */
+export async function pasteText(sessionName: string, text: string): Promise<void> {
+  await execFile('tmux', ['set-buffer', '-b', `type-${sessionName}`, text])
+  await execFile('tmux', ['paste-buffer', '-d', '-p', '-b', `type-${sessionName}`, '-t', sessionName])
+}
+
+export async function backspace(sessionName: string, count: number): Promise<void> {
+  await execFile('tmux', ['send-keys', '-t', sessionName, '-N', String(count), 'BSpace'])
+}
+
 export async function killSession(sessionName: string): Promise<void> {
   try {
     await execFile('tmux', ['kill-session', '-t', sessionName])
