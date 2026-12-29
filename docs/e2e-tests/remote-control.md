@@ -159,3 +159,24 @@ being respected.
   `failed` with a message that says what to run by hand.
 - If Claude doesn't ask, it connects. Which of the two it was goes in the
   report.
+
+---
+
+### RC-08 — "Do this in session X"
+
+**Covers**: the `orchestron-sessions` skill.
+
+**Steps**
+
+1. Install the skill as in USAGE.md. In a Claude Code session on this machine,
+   whose CLI points at the E2E instance, say *"open session <name>"* for a
+   finished session.
+2. Say it again with a name that no session has, close to a real one.
+3. Say it for a session that was switched off.
+
+**Expect**
+
+- Step 1: it runs `session connect` once and reports the name and that it is
+  connected. It does no work in the session.
+- Step 2: it names the close one and asks. No session is opened or created.
+- Step 3: it says that Remote Control was switched off, and leaves it off.

@@ -1906,6 +1906,18 @@ says what to run.
   footer shows nothing either way. `remoteSessionId` is filled in after the
   first prompt.
 
+**"Do this in session X".** To open sessions by name without touching the
+CLI, let a Claude Code session on that machine do it. `skills/orchestron-sessions`
+is a skill for that: it finds the session, runs `session connect` and reports
+back, and from then on you or your other Claude sessions talk to X directly.
+It doesn't switch Remote Control back on where you turned it off, and it asks
+when no session has that name. To install it for your user, from the repo root:
+
+```bash
+mkdir -p ~/.claude/skills
+ln -s "$PWD/skills/orchestron-sessions" ~/.claude/skills/orchestron-sessions
+```
+
 `session answer` is the one command that does real work of its own.
 A session can be waiting in two unrelated ways — a **selector modal**
 scraped off a live tmux pane, answered by option index, or a

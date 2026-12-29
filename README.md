@@ -37,7 +37,9 @@ file-based storage) as a TypeScript + Node.js + Next.js web app.
   Claude app, and from your other Claude sessions; off, it only listens to
   Orchestron. `orchestron session connect tax-report` opens a session and
   waits until it is reachable. Off for the whole instance until you set
-  `"enableRemoteControl": true`. See
+  `"enableRemoteControl": true`. A small
+  [skill](skills/orchestron-sessions/SKILL.md) teaches a Claude Code session on
+  the machine to do that for you when you say "do this in session X". See
   [Remote Control](docs/USAGE.md#remote-control).
 - **Headless mode (opt-in)** — untick *Use tmux* on a spawn (or set the
   project default) and the session runs without an interactive TUI: each
