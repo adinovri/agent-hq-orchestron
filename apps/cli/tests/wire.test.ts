@@ -374,6 +374,12 @@ describe('session names', () => {
     routes = { 'PATCH /api/sessions/report': [200, NAMED] }
     const r = await cli(['session', 'rename', 'report', 'taxes'])
     expect(bodyOf(r.requests[0]!)).toEqual({ name: 'taxes' })
+    expect(r.json['renamePending']).toBe(false)
+  })
+
+  it('rename says when the running agent has yet to pick the name up', async () => {
+    routes = { 'PATCH /api/sessions/report': [200, { ...NAMED, renamePending: true }] }
+    expect((await cli(['session', 'rename', 'report', 'taxes'])).json['renamePending']).toBe(true)
   })
 
   it('takes a name, spaces and all, where an id goes', async () => {

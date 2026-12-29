@@ -227,9 +227,11 @@ describe('fork, respawn and adopt', () => {
     const transcript = claudeTranscriptPath(tmpDir, configDir, harnessSessionId)
     fs.mkdirSync(path.dirname(transcript), { recursive: true })
     fs.writeFileSync(transcript, '')
-    const mgr = makeManager()
+    const adapter = makeAdapter()
+    const mgr = makeManager(adapter)
     const s = await mgr.adopt({ projectId: 'p1', agentType: 'claude', workspace: tmpDir, configDir, harnessSessionId, name: 'old one' })
     expect(read(s.id).name).toBe('old-one')
+    expect(adapter.resume).toHaveBeenCalledWith(harnessSessionId, expect.objectContaining({ name: 'old-one' }))
   })
 })
 
@@ -238,5 +240,85 @@ describe('resolving', () => {
     const mgr = makeManager()
     await mgr.rename(seed(A), 'report-final')
     await expect(mgr.resolveRef('report')).rejects.toBeInstanceOf(SessionRefError)
+  })
+})
+
+describe('the agent gets the same name', () => {
+  const passed = (fn: unknown, call = 0) => (vi.mocked(fn as () => void).mock.calls[call]!.at(-1) as unknown as { name?: string }).name
+  const paneDied = () => vi.fn().mockRejectedValueOnce(new Error("can't find pane")).mockResolvedValue(undefined)
+
+  it('on spawn, and again when the first process dies at boot', async () => {
+    const adapter = makeAdapter({ waitTuiReady: paneDied() })
+    await makeManager(adapter, 'vps').spawn(spawnCfg({ name: 'report' }))
+    await vi.waitFor(() => expect(adapter.spawn).toHaveBeenCalledTimes(2))
+    expect([passed(adapter.spawn, 0), passed(adapter.spawn, 1)]).toEqual(['vps-report', 'vps-report'])
+  })
+
+  it('on reopen and its retry', async () => {
+    const adapter = makeAdapter({ waitTuiReady: paneDied() })
+    const mgr = makeManager(adapter)
+    seed(A, { status: 'succeeded', name: 'report' })
+    await mgr.reopen(A, tmpDir)
+    await vi.waitFor(() => expect(adapter.resume).toHaveBeenCalledTimes(2))
+    expect([passed(adapter.resume, 0), passed(adapter.resume, 1)]).toEqual(['report', 'report'])
+  })
+
+  it('on respawn', async () => {
+    const adapter = makeAdapter()
+    await makeManager(adapter).respawn(seed(A, { status: 'failed', name: 'report' }), tmpDir)
+    expect(passed(adapter.spawn)).toBe('report')
+  })
+
+  it('on wake-up', async () => {
+    const adapter = makeAdapter()
+    const mgr = makeManager(adapter)
+    mgr.setProjectResolver(async () => ({ path: tmpDir }))
+    await mgr.sendInput(seed(A, { status: 'sleeping', name: 'report' }), 'go')
+    expect(passed(adapter.resume)).toBe('report')
+  })
+
+  it('on every headless turn', async () => {
+    const adapter = makeAdapter({ awaitHeadlessExit: vi.fn().mockResolvedValue({ exitCode: 0 }) })
+    const mgr = makeManager(adapter)
+    mgr.setProjectResolver(async () => ({ path: tmpDir }))
+    await mgr.sendInput(seed(A, { useTmux: false, tmuxName: '', name: 'report' }), 'go')
+    expect(passed(adapter.resume)).toBe('report')
+  })
+
+  it('on a fork: its own, never the source’s', async () => {
+    const adapter = makeAdapter()
+    const mgr = makeManager(adapter)
+    seed(A, { status: 'succeeded', name: 'report' })
+    await mgr.clone(A, { workspace: tmpDir, name: 'report-b' })
+    await mgr.clone(A, { workspace: tmpDir })
+    expect([passed(adapter.resume, 0), passed(adapter.resume, 1)]).toEqual(['report-b', undefined])
+  })
+})
+
+describe('renaming a session with a live agent', () => {
+  it('tells the agent, using the stored name', async () => {
+    const rename = vi.fn().mockResolvedValue(true)
+    const renamed = await makeManager(makeAdapter({ rename }), 'vps').rename(seed(A), 'report')
+    expect(rename).toHaveBeenCalledWith(expect.objectContaining({ tmuxName: 'mock' }), 'vps-report')
+    expect(renamed).not.toHaveProperty('renamePending')
+  })
+
+  it.each([
+    ['the agent refuses', { rename: vi.fn().mockResolvedValue(false) }, {}],
+    ['typing fails', { rename: vi.fn().mockRejectedValue(new Error('no pane')) }, {}],
+    ['a dialog is open', { rename: vi.fn().mockResolvedValue(true) }, { pendingPrompt: { question: 'Proceed?', options: [], detectedAt: '' } }],
+  ])('still renames, and says so, when %s', async (_, over, record) => {
+    const renamed = await makeManager(makeAdapter(over)).rename(seed(A, record as unknown as Partial<SessionMetadata>), 'report')
+    expect(renamed).toMatchObject({ name: 'report', renamePending: true })
+    expect(read(A)).not.toHaveProperty('renamePending')
+  })
+
+  it.each([
+    ['sleeping', { status: 'sleeping' }], ['archived', { status: 'succeeded' }], ['headless', { useTmux: false }],
+  ] as const)('types nothing into a %s session', async (_, over) => {
+    const rename = vi.fn().mockResolvedValue(true)
+    const renamed = await makeManager(makeAdapter({ rename })).rename(seed(A, over), 'report')
+    expect(rename).not.toHaveBeenCalled()
+    expect(renamed).not.toHaveProperty('renamePending')
   })
 })

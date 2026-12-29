@@ -121,6 +121,7 @@ export function resolveClaudeTranscriptPath(session: {
 function buildArgv(opts: {
   model?: string
   effort?: string
+  name?: string
   configDir?: string
   mcpConfigPath?: string
   sessionMode: { type: 'new'; uuid: string } | { type: 'resume'; uuid: string }
@@ -133,6 +134,7 @@ function buildArgv(opts: {
 
   if (opts.model) argv.push('--model', opts.model)
   if (opts.effort) argv.push('--effort', opts.effort)
+  if (opts.name) argv.push('--name', opts.name)
   if (opts.mcpConfigPath) argv.push('--mcp-config', opts.mcpConfigPath)
   argv.push('--permission-mode', 'bypassPermissions')
 
@@ -193,6 +195,7 @@ export function buildHeadlessArgv(opts: {
   prompt: string
   model?: string
   effort?: string
+  name?: string
   mcpConfigPath?: string
   /** Opt into the structured-output contract for this run. Claude's
    *  `--json-schema` takes the schema INLINE as a JSON string and errors on
@@ -207,6 +210,7 @@ export function buildHeadlessArgv(opts: {
 
   if (opts.model) argv.push('--model', opts.model)
   if (opts.effort) argv.push('--effort', opts.effort)
+  if (opts.name) argv.push('--name', opts.name)
   if (opts.mcpConfigPath) argv.push('--mcp-config', opts.mcpConfigPath)
   if (opts.structuredOutput) argv.push('--json-schema', ORCHESTRON_RESULT_SCHEMA_JSON)
   argv.push('--permission-mode', 'bypassPermissions')
@@ -360,6 +364,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const argv = buildArgv({
       model: config.model,
       effort: config.effort,
+      name: config.name,
       configDir: config.configDir,
       mcpConfigPath: config.mcpConfigPath,
       sessionMode: { type: 'new', uuid: claudeUuid },
@@ -392,6 +397,7 @@ export class ClaudeAdapter implements AgentAdapter {
       prompt: config.initialPrompt,
       model: config.model,
       effort: config.effort,
+      name: config.name,
       mcpConfigPath: config.mcpConfigPath,
       structuredOutput: !!config.outputSchemaPath,
       sessionMode: { type: 'new', uuid: claudeUuid },
@@ -516,6 +522,7 @@ export class ClaudeAdapter implements AgentAdapter {
       prompt: config.prompt,
       model: config.model,
       effort: config.effort,
+      name: config.name,
       mcpConfigPath: config.mcpConfigPath,
       structuredOutput: !!config.outputSchemaPath,
       sessionMode: { type: 'resume', uuid: sessionUuid },
@@ -559,6 +566,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const argv = buildArgv({
       model: config.model,
       effort: config.effort,
+      name: config.name,
       configDir: config.configDir,
       mcpConfigPath: config.mcpConfigPath,
       sessionMode: { type: 'resume', uuid: sessionUuid },
@@ -612,6 +620,48 @@ export class ClaudeAdapter implements AgentAdapter {
     throw new Error(`waitTuiReady timeout after ${timeoutMs}ms for session ${handle.tmuxName}`)
   }
 
+  /** Tail of the typing queue per pane. Two writers at once would mix their
+   *  text into one line. */
+  private readonly typing = new Map<string, Promise<unknown>>()
+
+  private whileTyping<T>(pane: string, fn: () => Promise<T>): Promise<T> {
+    const run = (this.typing.get(pane) ?? Promise.resolve()).then(fn, fn)
+    const settled: Promise<unknown> = run.catch(() => {}).then(() => {
+      if (this.typing.get(pane) === settled) this.typing.delete(pane)
+    })
+    this.typing.set(pane, settled)
+    return run
+  }
+
+  /**
+   * Type `/rename <name>` into a session at rest.
+   *
+   * Enter is pressed only once the input line holds the command and nothing
+   * else. Someone attached to the pane may have a half-written prompt there,
+   * and submitting that is far worse than a name that updates later.
+   */
+  async rename(handle: TmuxHandle, name: string): Promise<boolean> {
+    if (handle.headless) return false
+    return this.whileTyping(handle.tmuxName, async () => {
+      const before = await tmux.capturePane(handle.tmuxName)
+      const modal = [TRUST_PROMPT_RE, MENU_INTERSTITIAL_RE, ESC_DISMISS_RE].some((re) => re.test(before))
+      if (modal || !TUI_READY_RE.test(before)) return false
+
+      const command = `/rename ${name}`
+      await tmux.pasteText(handle.tmuxName, command)
+      const deadline = Date.now() + 2_000
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 200))
+        const line = (await tmux.capturePane(handle.tmuxName)).split('\n').filter((l) => l.trimStart().startsWith('❯')).at(-1)
+        if (line?.trim().slice(1).trim() !== command) continue
+        await tmux.sendKeys(handle.tmuxName, 'Enter')
+        return true
+      }
+      await tmux.backspace(handle.tmuxName, command.length)
+      return false
+    })
+  }
+
   async sendPrompt(handle: TmuxHandle, prompt: string): Promise<void> {
     if (handle.headless) {
       // A headless turn carries its prompt in argv; there is no live process
@@ -620,6 +670,10 @@ export class ClaudeAdapter implements AgentAdapter {
       // there, so reaching here is a bug in a caller, not a user action.
       throw new Error('Headless turns take their prompt in argv — use resume({ useTmux: false, prompt }) for a follow-up turn')
     }
+    await this.whileTyping(handle.tmuxName, () => this.typePrompt(handle, prompt))
+  }
+
+  private async typePrompt(handle: TmuxHandle, prompt: string): Promise<void> {
     await tmux.setBuffer(handle.tmuxName, prompt)
     await tmux.pasteBuffer(handle.tmuxName)
 

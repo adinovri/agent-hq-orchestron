@@ -1824,6 +1824,13 @@ carries a session id.
   session can never take it over; a session may go back to a name it had
   before. A name that is taken comes back as HTTP 409 with the owner's id.
   The list of used names is `session-names.json` in the data directory.
+- **Inside Claude.** Orchestron passes the name to Claude Code (`--name`)
+  every time it starts the session, so Claude's prompt box, terminal title and
+  `/resume` list show the same one. Renaming an open session types `/rename`
+  into it. If that isn't possible, because a dialog is open or someone has text
+  in the input box, Orchestron leaves the pane alone, `rename` reports
+  `renamePending`, and Claude gets the name at the next reopen. Codex has no
+  equivalent, so there the name lives in Orchestron only.
 - **When.** A rename is refused while a turn is running. Forks and imports
   start unnamed unless you pass `--name`; `respawn` and `reopen` keep the name.
 - **More than one machine.** Set `instanceLabel` (see

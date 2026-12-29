@@ -253,7 +253,8 @@ export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
 
 export interface SpawnConfig {
   projectId: string
-  /** Requested session name, before the instance label is applied. */
+  /** Session name. As requested by the caller on its way into SessionManager;
+   *  the stored one, label included, by the time an adapter sees it. */
   name?: string
   agentType: AgentType
   initialPrompt: string
@@ -293,6 +294,8 @@ export interface SpawnConfig {
 
 export interface ResumeConfig {
   workspace: string
+  /** The session's stored name, for harnesses that can show one. */
+  name?: string
   model?: string
   effort?: EffortLevel
   configDir?: string
@@ -367,6 +370,10 @@ export interface AgentAdapter {
   sendPrompt(handle: TmuxHandle, prompt: string): Promise<void>
   waitTuiReady(handle: TmuxHandle, timeoutMs: number): Promise<void>
   kill(handle: TmuxHandle): Promise<void>
+  /** Give a running agent a new display name. Resolves false when it could not
+   *  be done right now; the next launch passes the name anyway. Absent on
+   *  harnesses without session names. */
+  rename?(handle: TmuxHandle, name: string): Promise<boolean>
   /** Headless only: resolve when the one-shot child process for `handle`
    *  exits. The returned promise is created at spawn time, so awaiting it
    *  late still yields the real exit code rather than racing the exit.
