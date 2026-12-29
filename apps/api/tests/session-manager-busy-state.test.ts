@@ -252,12 +252,14 @@ describe('resumeIdleSweepers arms busy pollers', () => {
     ;(mgr as any).clearBusyPoller(id)
   })
 
-  it('does not arm busy poller for keepAwake=true sessions', async () => {
+  it('arms one for keepAwake=true sessions too: they stop being busy like any other', async () => {
     const id = 'dddddddd-0000-0000-0000-000000000002'
     seedSession(id, { status: 'busy', keepAwake: true, lastActivityAt: new Date().toISOString() })
     const mgr = makeManager(makeAdapter())
     await mgr.resumeIdleSweepers()
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    expect((mgr as any).busyPollers.has(id)).toBe(false)
+    expect((mgr as any).busyPollers.has(id)).toBe(true)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(mgr as any).clearBusyPoller(id)
   })
 })

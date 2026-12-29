@@ -12,7 +12,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  fs.rmSync(tmpDir, { recursive: true, force: true })
+  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
 })
 
 function writeLines(filePath: string, lines: unknown[]) {
@@ -158,5 +158,35 @@ describe('TranscriptTailer — watch for new content', () => {
 
     expect(events[0].sessionUuid).toBe('watch-uuid')
     expect((events[0].event as { new: boolean }).new).toBe(true)
+  })
+})
+
+describe('TranscriptTailer — without a file event', () => {
+  it('finds a transcript whose folder did not exist yet', async () => {
+    const jsonlPath = path.join(tmpDir, 'new-workspace', 'first.jsonl')
+    const tailer = new TranscriptTailer('late-uuid', jsonlPath, tmpDir, { persistOffset: false, pollMs: 20 })
+    const collect = collectN(tailer, 1)
+    await tailer.start()
+    fs.mkdirSync(path.dirname(jsonlPath))
+    appendLine(jsonlPath, { late: true })
+    expect((await collect)[0].event).toEqual({ late: true })
+    tailer.close()
+  })
+
+  it('hands out every line once, half written ones included', async () => {
+    const jsonlPath = path.join(tmpDir, 'halves.jsonl')
+    fs.writeFileSync(jsonlPath, '')
+    const tailer = new TranscriptTailer('half-uuid', jsonlPath, tmpDir, { persistOffset: false, pollMs: 1 })
+    const seen: unknown[] = []
+    tailer.on('event', (e: { event: unknown }) => seen.push(e.event))
+    await tailer.start()
+    for (let n = 0; n < 20; n++) {
+      fs.appendFileSync(jsonlPath, `{"n":${n},"te`)
+      await new Promise((r) => setTimeout(r, 4))
+      fs.appendFileSync(jsonlPath, `xt":"é"}\n`)
+    }
+    await new Promise((r) => setTimeout(r, 100))
+    tailer.close()
+    expect(seen).toEqual(Array.from({ length: 20 }, (_, n) => ({ n, text: 'é' })))
   })
 })

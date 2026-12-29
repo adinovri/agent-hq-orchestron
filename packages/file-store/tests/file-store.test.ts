@@ -91,4 +91,23 @@ describe('appendJsonl / readJsonlFrom', () => {
     const { lines } = await readJsonlFrom(filePath, newOffset)
     expect(lines).toHaveLength(0)
   })
+  it('leaves a line that is still being written for the next read', async () => {
+    const filePath = path.join(tmpDir, 'events.jsonl')
+    fs.writeFileSync(filePath, '{"seq":1}\n{"seq":2,"te')
+    const first = await readJsonlFrom(filePath, 0)
+    expect(first.lines).toEqual([{ seq: 1 }])
+
+    fs.appendFileSync(filePath, 'xt":"é"}\n')
+    const second = await readJsonlFrom(filePath, first.newOffset)
+    expect(second.lines).toEqual([{ seq: 2, text: 'é' }])
+    expect((await readJsonlFrom(filePath, second.newOffset)).lines).toEqual([])
+  })
+
+  it('skips a broken line that is complete', async () => {
+    const filePath = path.join(tmpDir, 'events.jsonl')
+    fs.writeFileSync(filePath, 'nonsense\n{"seq":1}\n')
+    const { lines, newOffset } = await readJsonlFrom(filePath, 0)
+    expect(lines).toEqual([{ seq: 1 }])
+    expect(fs.statSync(filePath).size).toBe(newOffset)
+  })
 })
