@@ -546,7 +546,10 @@ Bottom of the transcript pane. The composer:
   `Escape` to the tmux pane and proactively transitions status to
   `idle` (Claude's interrupt path doesn't write `turn_duration`, so we
   don't wait for one). With a prompt in the queue the session stays
-  `running`: Claude starts on that one right away.
+  `running`: Claude starts on that one right away. Interrupted before it
+  has written anything, Claude puts your prompt back on its input line;
+  Orchestron clears that, so it doesn't end up in your next one. In the
+  terminal, ↑ brings it back.
 - **File attach** — paperclip button, drag/drop, or paste image. Files
   saved to `/tmp/orchestron/uploads/<sid>/` and appended to your prompt
   as `Attached files:` list.

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // Mock tmux module before importing claude adapter
 vi.mock('../src/adapters/tmux.js', () => ({
@@ -130,6 +130,45 @@ describe('claudeAdapter — tmux delegation', () => {
     await claudeAdapter.waitTuiReady(at, 2_000)
     expect(tmuxMock.sendKeys).not.toHaveBeenCalled()
     capture.mockResolvedValue('❯')
+  })
+
+  describe('interrupt', () => {
+    const line = (text: string) => `${rule.slice(8)} report ─\n❯ ${text}\n${rule}\n  custom line`
+    /** A pane that shows `then` after the first Esc, and an empty line after two more. */
+    function pane(first: string, then: string) {
+      let presses = 0
+      capture.mockImplementation(async () => (presses === 0 ? first : presses < 3 ? then : line('')))
+      vi.mocked(tmuxMock.sendKeys).mockImplementation(async () => { presses += 1 })
+      return () => presses
+    }
+
+    it.each([
+      ['a short prompt', 'slow one', line('slow one')],
+      ['several lines that wrap', 'first\n\n  second is long', line('first\n\n    second is\n  long')],
+      ['a folded one', 'say\n' + 'x\n'.repeat(90) + 'bye', line('say [Pasted text #2 +90 lines] bye')],
+      ['one that does not fit', 'a\nb\nc', `─── ↑ 1 more ${rule}\n  b\n  c\n${rule}\n  custom line`],
+      ['one that a low pane cuts off', 'a\nb\nc', `${rule}\n● ok\n─── ↑ 1 more ${rule}\n  b`],
+    ])('clears the line when Claude puts back %s', async (_, prompt, putBack) => {
+      const presses = pane(line('Press up to edit queued messages'), putBack)
+      await claudeAdapter.interrupt(at, prompt)
+      expect(presses()).toBe(3)
+    })
+
+    it.each([
+      ['what someone was writing', line('slow'), line('slow')],
+      ['what someone writes now', line(''), line('something else')],
+      ['an empty line', line(''), line('')],
+      ['a dialog', line(''), panes.cutOff],
+    ])('leaves %s alone', async (_, first, then) => {
+      const presses = pane(first, then)
+      await claudeAdapter.interrupt(at, 'slow one')
+      expect(presses()).toBe(1)
+    })
+
+    afterEach(() => {
+      vi.mocked(tmuxMock.sendKeys).mockReset().mockResolvedValue(undefined)
+      capture.mockReset().mockResolvedValue('❯')
+    })
   })
 
   it('kill calls killSession', async () => {
