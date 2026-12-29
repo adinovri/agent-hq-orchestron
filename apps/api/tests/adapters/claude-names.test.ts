@@ -7,6 +7,7 @@ vi.mock('../../src/adapters/tmux.js', () => ({
   setBuffer: vi.fn().mockResolvedValue(undefined),
   pasteBuffer: vi.fn().mockResolvedValue(undefined),
   pasteText: vi.fn().mockResolvedValue(undefined),
+  typeText: vi.fn().mockResolvedValue(undefined),
   backspace: vi.fn().mockResolvedValue(undefined),
   killSession: vi.fn().mockResolvedValue(undefined),
 }))
@@ -79,7 +80,7 @@ describe('rename of a live session', () => {
 
   it('does not mix with a prompt being sent at the same moment', async () => {
     const order: string[] = []
-    vi.mocked(tmux.setBuffer).mockImplementation(async () => { order.push('prompt') })
+    vi.mocked(tmux.typeText).mockImplementation(async () => { order.push('prompt') })
     vi.mocked(tmux.pasteText).mockImplementation(async () => { order.push('rename') })
     vi.mocked(tmux.sendKeys).mockImplementation(async () => { order.push('enter') })
     vi.mocked(tmux.capturePane).mockImplementation(async () => pane(order.at(-1) === 'rename' ? '/rename vps-new' : 'go'))

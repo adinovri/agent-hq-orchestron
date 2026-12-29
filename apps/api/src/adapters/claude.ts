@@ -739,22 +739,23 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   private async typePrompt(handle: TmuxHandle, prompt: string): Promise<void> {
-    await tmux.setBuffer(handle.tmuxName, prompt)
-    await tmux.pasteBuffer(handle.tmuxName)
+    await tmux.typeText(handle.tmuxName, prompt)
 
-    // Wait for the paste to actually appear in the input line, then wait a
+    // Wait for the end of it to actually appear in the input line, then wait a
     // beat more for the TUI to settle (welcome banners, MCP-auth warnings)
-    // before pressing Enter. Otherwise Enter races the paste or gets
+    // before pressing Enter. Otherwise Enter races the text or gets
     // consumed by a still-settling banner and the prompt sits stuck.
-    const marker = prompt.trim().slice(0, 40)
+    // The pane wraps and indents, so compare without whitespace.
+    const squash = (s: string) => s.replace(/\s+/g, '')
+    const marker = squash(prompt).slice(-40)
     const deadline = Date.now() + 3_000
     while (Date.now() < deadline) {
       const pane = await tmux.capturePane(handle.tmuxName)
-      if (marker && pane.includes(marker)) break
+      if (marker && squash(pane).includes(marker)) break
       await new Promise((r) => setTimeout(r, 100))
     }
-    // Small settle delay after paste is visible — TUI may still be
-    // absorbing the paste-buffer redraw.
+    // Small settle delay after the text is visible — TUI may still be
+    // absorbing the redraw.
     await new Promise((r) => setTimeout(r, 250))
     await tmux.sendKeys(handle.tmuxName, 'Enter')
   }

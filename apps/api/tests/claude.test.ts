@@ -7,6 +7,7 @@ vi.mock('../src/adapters/tmux.js', () => ({
   capturePane: vi.fn().mockResolvedValue('❯'),
   setBuffer: vi.fn().mockResolvedValue(undefined),
   pasteBuffer: vi.fn().mockResolvedValue(undefined),
+  typeText: vi.fn().mockResolvedValue(undefined),
   killSession: vi.fn().mockResolvedValue(undefined),
 }))
 
@@ -67,12 +68,22 @@ describe('claudeAdapter — argv builder', () => {
 describe('claudeAdapter — tmux delegation', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it('sendPrompt calls setBuffer + pasteBuffer + sendKeys', async () => {
+  it('sendPrompt types the prompt, then presses Enter', async () => {
     const handle = { tmuxName: 'test-session', claudeUuid: 'abc', jsonlPath: '/tmp/abc.jsonl' }
     await claudeAdapter.sendPrompt(handle, 'my prompt')
-    expect(tmuxMock.setBuffer).toHaveBeenCalledWith('test-session', 'my prompt')
-    expect(tmuxMock.pasteBuffer).toHaveBeenCalledWith('test-session')
+    expect(tmuxMock.typeText).toHaveBeenCalledWith('test-session', 'my prompt')
     expect(tmuxMock.sendKeys).toHaveBeenCalledWith('test-session', 'Enter')
+  })
+
+  it('sendPrompt presses Enter once, when the end of a long prompt shows', async () => {
+    const pane = tmuxMock.capturePane as ReturnType<typeof vi.fn>
+    pane.mockResolvedValueOnce('❯ first line\n').mockResolvedValue('❯ first line\n\n  the last line, wrapped by a narrow\n  pane\n──')
+    const handle = { tmuxName: 'test-session', claudeUuid: 'abc', jsonlPath: '/tmp/abc.jsonl' }
+    const start = Date.now()
+    await claudeAdapter.sendPrompt(handle, 'first line\n\nthe last line, wrapped by a narrow pane\n')
+    expect(Date.now() - start).toBeLessThan(2_000)
+    expect(pane).toHaveBeenCalledTimes(2)
+    expect(tmuxMock.sendKeys).toHaveBeenCalledTimes(1)
   })
 
   it('kill calls killSession', async () => {

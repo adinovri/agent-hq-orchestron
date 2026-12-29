@@ -70,6 +70,23 @@ export async function pasteText(sessionName: string, text: string): Promise<void
   await execFile('tmux', ['paste-buffer', '-d', '-p', '-b', `type-${sessionName}`, '-t', sessionName])
 }
 
+/** Claude takes a longer burst of input for a paste. */
+const TYPE_CHUNK = 500
+
+/** Type text, line breaks included, without submitting it. `paste-buffer`
+ *  sends a line feed as Enter unless told not to (`-r`); as it is, it starts a
+ *  new line. Not a bracketed paste: Claude would show the model anything over a
+ *  few lines as text pasted in from elsewhere. A tab would pick from an open
+ *  menu, so it goes in as the four spaces Claude makes of a pasted one. */
+export async function typeText(sessionName: string, text: string): Promise<void> {
+  const chars = Array.from(text.replace(/\r\n?/g, '\n').replace(/\t/g, '    '))
+  const buffer = `type-${sessionName}`
+  for (let i = 0; i < chars.length; i += TYPE_CHUNK) {
+    await execFile('tmux', ['set-buffer', '-b', buffer, '--', chars.slice(i, i + TYPE_CHUNK).join('')])
+    await execFile('tmux', ['paste-buffer', '-d', '-r', '-b', buffer, '-t', sessionName])
+  }
+}
+
 export async function backspace(sessionName: string, count: number): Promise<void> {
   await execFile('tmux', ['send-keys', '-t', sessionName, '-N', String(count), 'BSpace'])
 }
