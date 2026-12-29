@@ -2,7 +2,7 @@ import type { Command } from 'commander'
 import { basename } from 'node:path'
 import pc from 'picocolors'
 import Table from 'cli-table3'
-import { isSessionId, type SessionMetadata } from '@agent-hq-orchestron/shared'
+import { isSessionId, type RemoteStatus, type SessionMetadata } from '@agent-hq-orchestron/shared'
 import { apiRaw, apiRequest, type CommonOpts } from '../helpers/api.js'
 import { action, emit, withCommonOptions } from '../helpers/output.js'
 import { compact, parseBoolFlag, resolveUseTmux } from '../helpers/mode.js'
@@ -37,6 +37,7 @@ function sessionEnvelope(s: SessionMetadata): Record<string, unknown> {
   return {
     id: s.id,
     name: s.name ?? null,
+    remoteControl: s.remoteControl === true,
     sessionUuid: s.claudeSessionUuid,
     projectId: s.projectId,
     status: s.status,
@@ -67,6 +68,17 @@ function requireName(asked: string | undefined, result: SessionMetadata): void {
       'the Orchestron API is older than this CLI. Update and restart it, then use `session rename`.',
   )
 }
+
+/** Same as requireName, for the Remote Control switch. */
+function requireRemote(asked: boolean, result: SessionMetadata): void {
+  if ((result.remoteControl === true) === asked) return
+  throw new Error(
+    `session ${result.id}: the Orchestron API ignored the Remote Control setting, so it is older than this CLI. Update and restart it.`,
+  )
+}
+
+/** States `connect` stops waiting at. */
+const REMOTE_SETTLED: Array<RemoteStatus['state']> = ['connected', 'failed', 'off', 'not-running']
 
 /** Name and id for a human line, or just the id for an unnamed session. */
 function label(s: SessionMetadata): string {
@@ -172,6 +184,7 @@ export function registerSession(program: Command): void {
         { Status: colorStatus(s.status) },
         { Mode: (s.useTmux ?? true) ? 'tmux' : 'headless' },
         { 'Keep awake': s.keepAwake ? pc.cyan('on') : pc.dim('off') },
+        { 'Remote control': s.remoteControl ? pc.cyan('on') : pc.dim('off') },
         { Model: s.model ?? '—' },
         { Effort: s.effort ?? '—' },
         { Harness: s.claudeSessionUuid },
@@ -198,7 +211,8 @@ export function registerSession(program: Command): void {
         .option('--parent <sessionId>', 'Record this spawn as a child of another session')
         .option('--detached', 'Spawn detached (no parent tracking)')
         .option('--name <name>', NAME_HELP)
-        .option('--keep-awake', 'Prevent idle sweep for this session (padlock ON from the start)'),
+        .option('--keep-awake', 'Prevent idle sweep for this session (padlock ON from the start)')
+        .option('--remote-control', 'Let the session be driven directly from claude.ai and the Claude apps (needs --name)'),
     ),
     'spawn',
   ).action(
@@ -214,6 +228,7 @@ export function registerSession(program: Command): void {
           parent?: string
           detached?: boolean
           keepAwake?: boolean
+          remoteControl?: boolean
           name?: string
         },
       ) => {
@@ -238,6 +253,7 @@ export function registerSession(program: Command): void {
           effort: opts.effort,
           useTmux: resolveUseTmux(opts),
           keepAwake: opts.keepAwake ? true : undefined,
+          remoteControl: opts.remoteControl ? true : undefined,
           name: opts.name,
         })
 
@@ -258,6 +274,7 @@ export function registerSession(program: Command): void {
         }
 
         requireName(opts.name, result)
+        if (opts.remoteControl) requireRemote(true, result)
         emit(
           opts,
           { ...sessionEnvelope(result), coerced: result.coerced ?? null, attachments: opts.attachment.length },
@@ -414,28 +431,68 @@ export function registerSession(program: Command): void {
       .option('--model <model>', 'New model')
       .option('--effort <level>', effortHelp('metadata', { allowClear: true }))
       .option('--use-tmux <bool>', 'true to run in tmux, false for headless')
-      .option('--keep-awake <bool>', 'true to lock the padlock on, false to release (flippable from any state)'),
+      .option('--keep-awake <bool>', 'true to lock the padlock on, false to release (flippable from any state)')
+      .option('--remote-control <bool>', 'true to let the session be driven directly from claude.ai and the Claude apps, false for Orchestron only (on its own, from any state)'),
   ).action(
-    action(async (id: string, opts: CommonOpts & { model?: string; effort?: string; useTmux?: string; keepAwake?: string }) => {
+    action(async (id: string, opts: CommonOpts & { model?: string; effort?: string; useTmux?: string; keepAwake?: string; remoteControl?: string }) => {
       assertEffort(opts.effort, 'metadata', { allowClear: true })
       const useTmux = parseBoolFlag(opts.useTmux, '--use-tmux')
       const keepAwake = parseBoolFlag(opts.keepAwake, '--keep-awake')
-      const body = compact({ model: opts.model, effort: opts.effort, useTmux, keepAwake })
+      const remoteControl = parseBoolFlag(opts.remoteControl, '--remote-control')
+      const body = compact({ model: opts.model, effort: opts.effort, useTmux, keepAwake, remoteControl })
       if (Object.keys(body).length === 0) {
-        throw new Error('nothing to change — pass at least one of --model, --effort, --use-tmux, --keep-awake')
+        throw new Error('nothing to change — pass at least one of --model, --effort, --use-tmux, --keep-awake, --remote-control')
       }
       const result = await apiRequest<SessionMetadata & { coerced?: { reason?: string } }>(
         opts,
         `/api/sessions/${encodeURIComponent(id)}`,
         { method: 'PATCH', body },
       )
+      if (remoteControl !== undefined) requireRemote(remoteControl, result)
       emit(
         opts,
         { ...sessionEnvelope(result), changed: Object.keys(body), coerced: result.coerced ?? null },
         pc.green('Metadata updated: ') +
           result.id +
-          pc.dim(` model=${result.model ?? '—'} effort=${result.effort ?? '—'} mode=${(result.useTmux ?? true) ? 'tmux' : 'headless'} keep-awake=${result.keepAwake ? 'on' : 'off'}`) +
+          pc.dim(` model=${result.model ?? '—'} effort=${result.effort ?? '—'} mode=${(result.useTmux ?? true) ? 'tmux' : 'headless'} keep-awake=${result.keepAwake ? 'on' : 'off'} remote-control=${result.remoteControl ? 'on' : 'off'}`) +
           coercionNote(result),
+      )
+    }),
+  )
+
+  withCommonOptions(
+    session
+      .command('connect <id>')
+      .description('Open a session if need be, with Remote Control on, and wait until it is connected. Refuses if Remote Control was switched off for it')
+      .option('--timeout <seconds>', 'How long to wait for the connection', '60'),
+  ).action(
+    action(async (id: string, opts: CommonOpts & { timeout: string }) => {
+      const timeout = Number(opts.timeout)
+      if (!Number.isFinite(timeout) || timeout < 0) throw new Error('--timeout takes a number of seconds')
+      const s = await apiRequest<SessionMetadata>(opts, `/api/sessions/${encodeURIComponent(id)}/connect`, { method: 'POST' })
+      const deadline = Date.now() + timeout * 1000
+      let remote: RemoteStatus
+      for (;;) {
+        remote = await apiRequest<RemoteStatus>(opts, `/api/sessions/${s.id}/remote`)
+        if (REMOTE_SETTLED.includes(remote.state) || Date.now() >= deadline) break
+        await new Promise((r) => setTimeout(r, 1000))
+      }
+      if (remote.state !== 'connected' && remote.state !== 'unknown') {
+        // A launch that died says why on the record.
+        const { failureReason } = await apiRequest<SessionMetadata>(opts, `/api/sessions/${s.id}`)
+        const why: Partial<Record<RemoteStatus['state'], string>> = {
+          pending: 'it is in the middle of a turn, or waiting for an answer. Remote Control comes on when that ends',
+          failed: 'Claude could not connect. Open the session to see its message',
+          'not-running': failureReason ?? 'it is not running',
+        }
+        throw new Error(`session ${s.name ?? s.id} is not connected: ${why[remote.state] ?? `still ${remote.state} after ${timeout}s`}`)
+      }
+      emit(
+        opts,
+        { id: s.id, name: s.name ?? null, state: remote.state, remoteSessionId: remote.remoteSessionId },
+        remote.state === 'connected'
+          ? pc.green('Connected: ') + label(s)
+          : pc.yellow('Open, but Claude shows no sign of a connection: ') + label(s),
       )
     }),
   )

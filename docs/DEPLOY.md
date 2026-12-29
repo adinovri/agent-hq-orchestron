@@ -174,6 +174,7 @@ Schema (from `packages/shared/src/config.ts`):
 | `logLevel` | `error \| warn \| info \| debug` | `info` | `ORCHESTRON_LOG_LEVEL` |
 | `idleTimeoutMs` | int ≥ 0 | `900000` (15 min) | `ORCHESTRON_IDLE_TIMEOUT_MS` |
 | `instanceLabel` | string? | none | `ORCHESTRON_INSTANCE_LABEL` |
+| `enableRemoteControl` | bool | `false` | `ORCHESTRON_ENABLE_REMOTE_CONTROL` |
 | `enableHeadlessMode` | bool | `true` | — |
 | `headlessStructuredOutput` | bool | `true` | — |
 

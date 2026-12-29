@@ -389,6 +389,48 @@ describe('session names', () => {
   })
 })
 
+describe('remote control', () => {
+  const ON = { ...SESSION, name: 'vps-report', remoteControl: true }
+  const remote = (state: string, remoteSessionId: string | null = null) => ({ remoteControl: true, state, remoteSessionId })
+
+  it('spawn and metadata send the switch', async () => {
+    routes = { 'POST /api/sessions': [201, ON], 'PATCH /api/sessions/report': [200, { ...ON, remoteControl: false }] }
+    const spawned = await cli(['session', 'spawn', '--project', SESSION.projectId, '--prompt', 'x', '--name', 'report', '--remote-control'])
+    expect(bodyOf(spawned.requests[0]!)['remoteControl']).toBe(true)
+    const off = await cli(['session', 'metadata', 'report', '--remote-control', 'false'])
+    expect(bodyOf(off.requests[0]!)).toEqual({ remoteControl: false })
+    expect(off.json).toMatchObject({ ok: true, remoteControl: false })
+  })
+
+  it('fails loudly when an older server ignored the switch', async () => {
+    routes = { 'PATCH /api/sessions/report': [200, SESSION] }
+    expect((await cli(['session', 'metadata', 'report', '--remote-control', 'true'])).code).not.toBe(0)
+  })
+
+  it('connect answers with the connection', async () => {
+    routes = { 'POST /api/sessions/report/connect': [200, ON], [`GET /api/sessions/${S}/remote`]: [200, remote('connected', 'session_abc')] }
+    const r = await cli(['session', 'connect', 'report'])
+    expect(r.json).toMatchObject({ ok: true, id: S, name: 'vps-report', state: 'connected', remoteSessionId: 'session_abc' })
+  })
+
+  it('connect does not claim a connection it cannot see', async () => {
+    routes = { 'POST /api/sessions/report/connect': [200, ON], [`GET /api/sessions/${S}/remote`]: [200, remote('unknown')] }
+    const r = await cli(['session', 'connect', 'report', '--timeout', '0'])
+    expect(r.json).toMatchObject({ ok: true, state: 'unknown' })
+  })
+
+  it('connect fails with the reason the session did not open', async () => {
+    routes = {
+      'POST /api/sessions/report/connect': [200, ON],
+      [`GET /api/sessions/${S}/remote`]: [200, remote('not-running')],
+      [`GET /api/sessions/${S}`]: [200, { ...ON, status: 'failed', failureReason: 'one-time approval' }],
+    }
+    const r = await cli(['session', 'connect', 'report'])
+    expect(r.code).not.toBe(0)
+    expect(String(r.json['error'])).toContain('one-time approval')
+  })
+})
+
 describe('session answer picks the mechanism off the record', () => {
   it('a tmux selector is answered by index', async () => {
     routes = {

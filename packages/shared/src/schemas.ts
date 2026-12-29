@@ -72,6 +72,8 @@ export const SessionMetadataSchema = z.object({
   failureReason: z.string().optional(),
   metadata: z.record(z.string(), z.unknown()),
   keepAwake: z.boolean().optional(),
+  remoteControl: z.boolean().nullable().optional(),
+  remoteSessionId: z.string().nullable().optional(),
 })
 
 // ============================================================================
@@ -213,6 +215,9 @@ export const SpawnSessionBodySchema = z.object({
   useTmux: z.boolean().optional(),
   /** When true, the session is never swept to sleeping by the idle timer. */
   keepAwake: z.boolean().optional(),
+  /** Turn Remote Control on from the start. Claude in tmux only, needs a name
+   *  and `enableRemoteControl` in the server config. */
+  remoteControl: z.boolean().optional(),
 })
 
 export const RegisterProjectBodySchema = z.object({

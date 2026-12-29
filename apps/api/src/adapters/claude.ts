@@ -21,7 +21,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { spawn as spawnProcess, type ChildProcess } from 'node:child_process'
 import type {
-  AgentAdapter, SpawnConfig, ResumeConfig, TmuxHandle, HeadlessResult, TokenUsage,
+  AgentAdapter, SpawnConfig, ResumeConfig, TmuxHandle, HeadlessResult, TokenUsage, LaunchRemote,
 } from '@agent-hq-orchestron/shared'
 import {
   resolveUseTmux,
@@ -45,6 +45,28 @@ const MENU_INTERSTITIAL_RE = /❯\s*[0-9]+\./
 // Dismissable interstitials (checkboxes, wizards, "Teach auto mode?" etc) —
 // Any pane that offers "Esc to cancel" is a modal we can Esc out of safely.
 const ESC_DISMISS_RE = /Esc to cancel|esc to (cancel|dismiss|close)/
+
+
+/** Claude Code's one-time question before Remote Control is used on a machine.
+ *  Both options have to be there as options: the words alone may just as well
+ *  be part of a conversation on screen. */
+const REMOTE_APPROVAL_RES = [/^\s*(❯\s*)?(\d+\.\s*)?Enable Remote Control\s*$/m, /^\s*(❯\s*)?(\d+\.\s*)?Never mind\s*$/m]
+
+/** Ends the tmux name of a session launched with Remote Control on. The name
+ *  is on the session record, so what a process was launched with stays known
+ *  across API restarts and through every launch path. */
+const REMOTE_SUFFIX = '-rc'
+
+/** Claude drops the Remote Control indicator from its footer when the window
+ *  is too narrow for it, and tmux's default of 80 columns is. */
+const REMOTE_WINDOW = { cols: 160, rows: 50 }
+
+/** The lines under the input box. */
+function footerOf(pane: string): string {
+  const lines = pane.split('\n')
+  const box = lines.map((l) => /^\s*─{10,}/.test(l)).lastIndexOf(true)
+  return box === -1 ? '' : lines.slice(box + 1).join('\n')
+}
 
 /**
  * Compute the actual JSONL transcript path Claude CLI writes to.
@@ -124,6 +146,7 @@ function buildArgv(opts: {
   name?: string
   configDir?: string
   mcpConfigPath?: string
+  remote?: LaunchRemote
   sessionMode: { type: 'new'; uuid: string } | { type: 'resume'; uuid: string }
 }): string[] {
   const argv: string[] = ['claude']
@@ -135,6 +158,14 @@ function buildArgv(opts: {
   if (opts.model) argv.push('--model', opts.model)
   if (opts.effort) argv.push('--effort', opts.effort)
   if (opts.name) argv.push('--name', opts.name)
+  if (opts.remote?.mode === 'on') {
+    // `--remote-control` takes an optional value and would swallow whatever
+    // follows it, so the name is always spelled out.
+    if (!opts.name) throw new Error('Remote Control needs a session name')
+    argv.push('--remote-control', opts.name, '--settings', opts.remote.settingsPath)
+  } else if (opts.remote?.mode === 'off') {
+    argv.push('--settings', JSON.stringify({ disableRemoteControl: true }))
+  }
   if (opts.mcpConfigPath) argv.push('--mcp-config', opts.mcpConfigPath)
   argv.push('--permission-mode', 'bypassPermissions')
 
@@ -358,7 +389,8 @@ export class ClaudeAdapter implements AgentAdapter {
     if (!resolveUseTmux(config.useTmux)) return this.spawnHeadless(config)
 
     const claudeUuid = crypto.randomUUID()
-    const tmuxName = `orchestron-${claudeUuid.slice(0, 8)}`
+    const remoteOn = config.remote?.mode === 'on'
+    const tmuxName = `orchestron-${claudeUuid.slice(0, 8)}${remoteOn ? REMOTE_SUFFIX : ''}`
     const jsonlPath = claudeTranscriptPath(config.workspace, config.configDir, claudeUuid)
 
     const argv = buildArgv({
@@ -367,6 +399,7 @@ export class ClaudeAdapter implements AgentAdapter {
       name: config.name,
       configDir: config.configDir,
       mcpConfigPath: config.mcpConfigPath,
+      remote: config.remote,
       sessionMode: { type: 'new', uuid: claudeUuid },
     })
 
@@ -375,7 +408,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const env = buildClaudeEnv(config.configDir)
 
     const [cmd, ...args] = argv
-    await tmux.newSession(tmuxName, [cmd!, ...args], config.workspace, env)
+    await tmux.newSession(tmuxName, [cmd!, ...args], config.workspace, env, ...(remoteOn ? [REMOTE_WINDOW] : []))
 
     return { tmuxName, claudeUuid, jsonlPath }
   }
@@ -557,7 +590,8 @@ export class ClaudeAdapter implements AgentAdapter {
     // Use a fresh random suffix so re-opening the same session multiple times
     // doesn't collide on the tmux name (previous impl appended '-resume' which
     // wasn't unique across reopens).
-    const tmuxName = `orchestron-${sessionUuid.slice(0, 8)}-${crypto.randomBytes(3).toString('hex')}`
+    const remoteOn = config.remote?.mode === 'on'
+    const tmuxName = `orchestron-${sessionUuid.slice(0, 8)}-${crypto.randomBytes(3).toString('hex')}${remoteOn ? REMOTE_SUFFIX : ''}`
     // Claude writes the resumed transcript back to its ORIGINAL JSONL path
     // (same UUID, same mangled cwd) — reuse claudeTranscriptPath so the
     // orchestron tailer + metrics find the same file.
@@ -569,6 +603,7 @@ export class ClaudeAdapter implements AgentAdapter {
       name: config.name,
       configDir: config.configDir,
       mcpConfigPath: config.mcpConfigPath,
+      remote: config.remote,
       sessionMode: { type: 'resume', uuid: sessionUuid },
     })
 
@@ -577,7 +612,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const env = buildClaudeEnv(config.configDir)
 
     const [cmd, ...args] = argv
-    await tmux.newSession(tmuxName, [cmd!, ...args], config.workspace, env)
+    await tmux.newSession(tmuxName, [cmd!, ...args], config.workspace, env, ...(remoteOn ? [REMOTE_WINDOW] : []))
 
     return { tmuxName, claudeUuid: sessionUuid, jsonlPath }
   }
@@ -589,6 +624,17 @@ export class ClaudeAdapter implements AgentAdapter {
     let lastDismissAt = 0
     while (Date.now() < deadline) {
       const pane = await tmux.capturePane(handle.tmuxName)
+
+      // Before any key is pressed: this one is for a person to answer, and
+      // the interstitial handling below would answer it.
+      if (this.remote.launchedOn(handle) && REMOTE_APPROVAL_RES.every((re) => re.test(pane))) {
+        await tmux.killSession(handle.tmuxName)
+        throw new Error(
+          'Claude Code asks for a one-time approval before Remote Control can be used on this machine. ' +
+            'Run `claude --remote-control` in a terminal here (with the same CLAUDE_CONFIG_DIR, if the project sets one), ' +
+            'choose "Enable Remote Control", then open the session again.',
+        )
+      }
 
       // Order matters: dismiss interstitials FIRST, then check ready.
       // Status bar (TUI_READY_RE) can render while interstitial still overlays input.
@@ -618,6 +664,25 @@ export class ClaudeAdapter implements AgentAdapter {
       await new Promise<void>((resolve) => setTimeout(resolve, 400))
     }
     throw new Error(`waitTuiReady timeout after ${timeoutMs}ms for session ${handle.tmuxName}`)
+  }
+
+  readonly remote = {
+    launchedOn: (handle: TmuxHandle): boolean => handle.tmuxName.endsWith(REMOTE_SUFFIX),
+
+    atRest: async (handle: TmuxHandle): Promise<boolean> => {
+      const pane = await tmux.capturePane(handle.tmuxName)
+      const modal = [TRUST_PROMPT_RE, MENU_INTERSTITIAL_RE, ESC_DISMISS_RE].some((re) => re.test(pane))
+      return TUI_READY_RE.test(pane) && !modal && !/esc to interrupt/i.test(pane)
+    },
+
+    /** Read off the `/rc` indicator in Claude's footer, the only sign there is
+     *  before the first prompt. */
+    state: async (handle: TmuxHandle): Promise<'connecting' | 'connected' | 'failed' | 'unknown'> => {
+      const indicator = /(?:^|\s)\/rc\b[^\S\n]*(failed|reconnecting|connecting)?/m.exec(footerOf(await tmux.capturePane(handle.tmuxName)))
+      if (!indicator) return 'unknown'
+      if (indicator[1] === 'failed') return 'failed'
+      return indicator[1] ? 'connecting' : 'connected'
+    },
   }
 
   /** Tail of the typing queue per pane. Two writers at once would mix their

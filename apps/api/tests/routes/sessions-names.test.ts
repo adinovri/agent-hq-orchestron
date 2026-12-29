@@ -118,6 +118,17 @@ describe('a name works wherever an id does', () => {
 })
 
 describe('refusals', () => {
+  it('409 for Remote Control on an instance that has it turned off', async () => {
+    const { id } = (await spawn({ name: 'report' })).json()
+    await idle(id)
+    const patch = (payload: Record<string, unknown>) => app.inject({ method: 'PATCH', url: '/api/sessions/report', payload })
+    expect((await patch({ remoteControl: true })).statusCode).toBe(409)
+    expect((await post('/api/sessions/report/connect')).statusCode).toBe(409)
+    expect((await spawn({ name: 'other', remoteControl: true })).statusCode).toBe(409)
+    expect((await patch({ remoteControl: true, keepAwake: true })).statusCode).toBe(400)
+    expect((await app.inject('/api/sessions/report/remote')).json()).toEqual({ remoteControl: false, state: 'off', remoteSessionId: null })
+  })
+
   it('409 with the owner when the name is spent', async () => {
     const first = (await spawn({ name: 'report' })).json()
     const res = await spawn({ name: 'Report' })

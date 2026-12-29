@@ -1838,6 +1838,52 @@ carries a session id.
   labelled `vps`, `--name report` creates `vps-report`. On that host you can
   still say just `report`.
 
+##### Remote Control
+
+Claude Code's [Remote Control](https://code.claude.com/docs/en/remote-control)
+lets you drive a session on this machine from claude.ai and the Claude app. In
+Orchestron it is a switch per session.
+
+```bash
+orchestron session spawn --project "$PID" --prompt "…" --name tax-report --remote-control
+orchestron session metadata tax-report --remote-control true    # or false
+orchestron session connect tax-report --json                    # open it if need be, and wait
+```
+
+| | On | Off |
+|---|---|---|
+| Who can prompt it | Orchestron, claude.ai, the Claude app, your other Claude sessions | Orchestron only |
+| Sleep on idle | Never sleeps | As before, following its keep-awake switch |
+| Flipped mid-turn | Takes effect when the turn ends | Same. To cut it off now, `session interrupt` first |
+| Flipped while asleep or finished | Takes effect when the session is opened | Same |
+
+It stays on until you switch it off or archive the session.
+
+**Before you turn it on.** Set `"enableRemoteControl": true` in
+`~/.orchestron/config.json` and restart the API. Then think about who that lets
+in: Orchestron runs Claude with permission prompts off, so anyone signed in to
+your claude.ai account, and any of your other Claude sessions, can run commands
+on this machine through a session that has it on. The conversation is also
+stored by Anthropic while it is connected. Agents can't switch it on through
+the MCP tools.
+
+**What it needs.** A named Claude session in tmux; forks, headless and Codex
+sessions are refused. Claude Code has to be signed in with a claude.ai account,
+not an API key. The first time, Claude Code asks for an approval on each
+machine, which Orchestron leaves to you: the session fails with a message that
+says what to run.
+
+**Good to know.**
+
+- Claude takes the setting when it starts, so flipping the switch on an open
+  session restarts Claude on the same conversation. Anyone attached to the old
+  tmux window is dropped, and commands left running in the background stop.
+- `session connect` refuses when someone switched Remote Control off, so an
+  agent using it can't undo your choice.
+- `connect` reports `connected`, or `unknown` when Claude is open but its
+  footer shows nothing either way. `remoteSessionId` is filled in after the
+  first prompt.
+
 `session answer` is the one command that does real work of its own.
 A session can be waiting in two unrelated ways — a **selector modal**
 scraped off a live tmux pane, answered by option index, or a

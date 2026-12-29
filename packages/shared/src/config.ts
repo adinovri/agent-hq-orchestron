@@ -80,6 +80,11 @@ export const ConfigSchema = z.object({
    *  wants this off. Headless then behaves as it did in Phase 1 — minus the
    *  ability to raise an inquiry. */
   headlessStructuredOutput: z.boolean().default(DEFAULT_HEADLESS_STRUCTURED_OUTPUT),
+  /** Allow sessions to be switched to Remote Control, which lets anyone signed
+   *  in to the same claude.ai account run commands on this machine through
+   *  them. Off by default. Turning it off again leaves the per-session
+   *  switches as they are but launches every session without it. */
+  enableRemoteControl: z.boolean().default(false),
   /** Short name of this machine, put in front of every session name:
    *  `vps` turns `--name report` into `vps-report`. Names are unique per
    *  instance only, so this is what keeps two machines' sessions apart where
@@ -370,6 +375,7 @@ function envOverrides(env: NodeJS.ProcessEnv): Partial<Config> {
   if (env.ORCHESTRON_MAX_CONCURRENT) out.maxConcurrent = Number(env.ORCHESTRON_MAX_CONCURRENT)
   if (env.ORCHESTRON_IDLE_TIMEOUT_MS) out.idleTimeoutMs = Number(env.ORCHESTRON_IDLE_TIMEOUT_MS)
   if (env.ORCHESTRON_REMOTE_TOKEN) out.remoteToken = env.ORCHESTRON_REMOTE_TOKEN
+  if (env.ORCHESTRON_ENABLE_REMOTE_CONTROL) out.enableRemoteControl = env.ORCHESTRON_ENABLE_REMOTE_CONTROL === 'true'
   if (env.ORCHESTRON_INSTANCE_LABEL) out.instanceLabel = env.ORCHESTRON_INSTANCE_LABEL
   if (env.ORCHESTRON_LOG_LEVEL) {
     out.logLevel = env.ORCHESTRON_LOG_LEVEL as Config['logLevel']

@@ -85,6 +85,13 @@ const sessionManager = new SessionManager({
   // catches respawn and any other path that never sees a body.
   enableHeadlessMode: config.enableHeadlessMode,
   instanceLabel: config.instanceLabel,
+  remoteControl: config.enableRemoteControl
+    ? {
+        apiUrl: `http://${config.bindHost === '0.0.0.0' ? '127.0.0.1' : config.bindHost}:${config.port}`,
+        token: config.remoteToken,
+        hookScriptPath: resolve(__serverDir, 'remote-hook.js'),
+      }
+    : undefined,
   // Every claude spawn/reopen/clone/respawn ensures the per-workspace
   // memory dir is a symlink to this shared pool. Matches the manual layout
   // Adi already uses for CLI sessions. Set env ORCHESTRON_SHARED_MEMORY_DIR=''
@@ -307,6 +314,7 @@ fastify.get('/api/health/detail', async () => {
     // fired at all below a 10-minute timeout.
     idleTimeoutMs: config.idleTimeoutMs,
     instanceLabel: config.instanceLabel ?? null,
+    enableRemoteControl: config.enableRemoteControl,
   }
 })
 

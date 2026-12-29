@@ -76,6 +76,16 @@ export interface SessionMetadata {
    *  the busy-poll will not transition it to sleeping. Useful when the user
    *  has intentionally left long-running background tasks running. */
   keepAwake?: boolean
+  /** Whether the Claude session inside can be driven directly from claude.ai
+   *  and the Claude apps. While it is `true` the session also stays awake.
+   *
+   *  `false` was switched off by someone, and only someone's say-so turns it
+   *  on again. `null` ended with an archive (or came with a fork), and
+   *  `session connect` may turn it on. Absent: never had it. */
+  remoteControl?: boolean | null
+  /** Id of the claude.ai session, as last reported by Claude. `null` when the
+   *  latest report came while it was not connected. */
+  remoteSessionId?: string | null
   /** Runtime hint (not persisted): does the underlying Claude JSONL exist
    *  on disk? Populated by the API layer during list/get. Consumers use this
    *  to decide whether reopen/fork will succeed — false means resume will
@@ -290,10 +300,37 @@ export interface SpawnConfig {
   outputSchemaPath?: string
   /** When true, the session is never swept to sleeping by the idle timer. */
   keepAwake?: boolean
+  /** Turn Remote Control on from the start. Needs a name. */
+  remoteControl?: boolean
+  /** Filled in by SessionManager for the adapter. See LaunchRemote. */
+  remote?: LaunchRemote
+}
+
+/** How to launch Claude with regard to Remote Control. Absent means: say
+ *  nothing about it, and whatever the user's own settings say applies. */
+export type LaunchRemote = { mode: 'on'; settingsPath: string } | { mode: 'off' }
+
+/** What can be told about a session's connection to claude.ai.
+ *
+ *  - `off`: switched off, or the session runs without a terminal
+ *  - `not-running`: switched on, takes effect when the session is opened
+ *  - `pending`: the switch was flipped mid-turn; applied when the turn ends
+ *  - `starting`, `connecting`, `connected`, `failed`: as they say
+ *  - `unknown`: Claude is up but shows no sign either way */
+export type RemoteState =
+  | 'off' | 'not-running' | 'pending' | 'starting' | 'connecting' | 'connected' | 'failed' | 'unknown'
+
+export interface RemoteStatus {
+  /** The switch, whatever the connection is doing. */
+  remoteControl: boolean
+  state: RemoteState
+  remoteSessionId: string | null
 }
 
 export interface ResumeConfig {
   workspace: string
+  /** See SpawnConfig.remote. */
+  remote?: LaunchRemote
   /** The session's stored name, for harnesses that can show one. */
   name?: string
   model?: string
@@ -374,6 +411,14 @@ export interface AgentAdapter {
    *  be done right now; the next launch passes the name anyway. Absent on
    *  harnesses without session names. */
   rename?(handle: TmuxHandle, name: string): Promise<boolean>
+  /** Present on harnesses that support Remote Control. */
+  remote?: {
+    /** Was this process launched with Remote Control on? */
+    launchedOn(handle: TmuxHandle): boolean
+    /** Can the process be replaced without cutting off work or a question? */
+    atRest(handle: TmuxHandle): Promise<boolean>
+    state(handle: TmuxHandle): Promise<Extract<RemoteState, 'connecting' | 'connected' | 'failed' | 'unknown'>>
+  }
   /** Headless only: resolve when the one-shot child process for `handle`
    *  exits. The returned promise is created at spawn time, so awaiting it
    *  late still yields the real exit code rather than racing the exit.

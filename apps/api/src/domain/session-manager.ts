@@ -4,7 +4,7 @@ import path from 'node:path'
 import os from 'node:os'
 import Database from 'better-sqlite3'
 import { writeJson, readJson, listDir } from '@agent-hq-orchestron/file-store'
-import type { SessionMetadata, SessionStatus, SpawnConfig, ResumeConfig, TmuxHandle, HeadlessResult } from '@agent-hq-orchestron/shared'
+import type { SessionMetadata, SessionStatus, SpawnConfig, ResumeConfig, TmuxHandle, HeadlessResult, RemoteStatus } from '@agent-hq-orchestron/shared'
 import {
   resolveUseTmux,
   applyHeadlessSwitch,
@@ -21,6 +21,7 @@ import {
   sessionNameLookupKeys,
 } from '@agent-hq-orchestron/shared'
 import { SessionNameInvalidError, SessionNameLedger, SessionNameTakenError } from './session-names.js'
+import { RemoteControlError, RemoteControlLauncher, wantedRemote, type RemoteControlConfig, type RemoteEvent } from './remote-control.js'
 import type { AdapterRegistry } from '../adapters/registry.js'
 import { TranscriptTailer } from '../streaming/transcript-tailer.js'
 
@@ -61,14 +62,10 @@ function handleFor(session: SessionMetadata): TmuxHandle {
   }
 }
 
-/**
- * What every launch of an agent takes from its session record, whichever of
- * the spawn, wake, reopen, respawn, fork, adopt or retry paths does it. Kept
- * in one place so that no path can start a process without them.
- */
-function launchFields(record: Pick<SessionMetadata, 'name'>): Pick<ResumeConfig, 'name'> {
-  return { name: record.name }
-}
+type LaunchRecord = Pick<SessionMetadata, 'id' | 'name' | 'remoteControl'>
+
+/** States a live agent rests in between turns. */
+const REST_STATES: SessionStatus[] = ['idle', 'needs_input']
 
 /** A session id or name that leads nowhere. */
 export class SessionRefError extends Error {
@@ -672,6 +669,9 @@ export interface SessionManagerConfig {
    *  anything internal). Omitted means enabled, so existing callers and
    *  every unit test keep the pre-flag behaviour. */
   enableHeadlessMode?: boolean
+  /** Set when `enableRemoteControl` is on. Without it every request for Remote
+   *  Control is refused and no session is launched with it. */
+  remoteControl?: RemoteControlConfig
   /** Prefix for session names — see `instanceLabel` in the server config. */
   instanceLabel?: string
 }
@@ -689,6 +689,7 @@ export class SessionManager {
   private readonly headlessEnabled: boolean
   private readonly instanceLabel: string | undefined
   private readonly names: SessionNameLedger
+  private readonly remoteLauncher: RemoteControlLauncher | null
   private readonly busyPollMs: number
   private readonly busyMaxAgeMs: number
   // Optional — needed only for the wake-up path (sleeping → spawning). Kept
@@ -732,6 +733,7 @@ export class SessionManager {
     this.headlessEnabled = config.enableHeadlessMode ?? true
     this.instanceLabel = config.instanceLabel
     this.names = new SessionNameLedger(config.dataDir, () => this.list())
+    this.remoteLauncher = config.remoteControl ? new RemoteControlLauncher(config.dataDir, config.remoteControl) : null
   }
 
   // ── Names ─────────────────────────────────────────────────────────
@@ -755,8 +757,217 @@ export class SessionManager {
 
   /** The record as it is now, for launches that happen a while after it was
    *  first read. Empty if it was deleted in the meantime. */
-  private async launchRecord(uuid: string): Promise<Pick<SessionMetadata, 'name'>> {
-    return await readJson<SessionMetadata | null>(this.sessionPath(uuid), null) ?? {}
+  private async launchRecord(uuid: string): Promise<LaunchRecord> {
+    return await readJson<SessionMetadata | null>(this.sessionPath(uuid), null) ?? { id: uuid }
+  }
+
+  /**
+   * What every launch of an agent takes from its session record, whichever of
+   * the spawn, wake, reopen, respawn, fork, adopt or retry paths does it. Kept
+   * in one place so that no path can start a process without them.
+   */
+  private async launchFields(record: LaunchRecord): Promise<Pick<ResumeConfig, 'name' | 'remote'>> {
+    const wanted = wantedRemote(record, this.remoteLauncher !== null)
+    return {
+      name: record.name,
+      remote: wanted === 'on' ? await this.remoteLauncher!.on(record.id) : wanted && { mode: wanted },
+    }
+  }
+
+  // ── Remote Control ────────────────────────────────────────────────
+
+  /** Never swept to sleeping: asked for directly, or because a sleeping
+   *  session cannot be reached over Remote Control. */
+  private staysAwake(session: SessionMetadata): boolean {
+    return !!session.keepAwake || wantedRemote(session, this.remoteLauncher !== null) === 'on'
+  }
+
+  private assertRemoteAllowed(session: Pick<SessionMetadata, 'agentType' | 'name' | 'useTmux' | 'metadata'>): void {
+    if (!this.remoteLauncher) {
+      throw new RemoteControlError('Remote Control is turned off on this Orchestron. Set "enableRemoteControl": true in its config.json and restart it.')
+    }
+    if (!this.registry.getOrThrow(session.agentType).remote) {
+      throw new RemoteControlError(`Remote Control is not available for ${session.agentType} sessions`)
+    }
+    if (!session.name) throw new RemoteControlError('Remote Control needs a session name. Give it one with `session rename` first.')
+    if (session.metadata['forkedFrom']) {
+      throw new RemoteControlError('Remote Control is not available on a fork: it shares its Claude conversation with the original, and only one of them can be connected.')
+    }
+    if (!resolveUseTmux(session.useTmux)) {
+      throw new RemoteControlError('Remote Control needs a terminal, and this session is headless. Archive it and reopen it in tmux.')
+    }
+  }
+
+  /**
+   * Flip a session's Remote Control switch.
+   *
+   * Claude takes the setting at launch, so a live session is relaunched on the
+   * same conversation. That happens now if it is at rest and at the end of the
+   * turn otherwise. A session that isn't running gets it when it is opened.
+   */
+  async setRemoteControl(uuid: string, on: boolean): Promise<SessionMetadata> {
+    return this.withLock(`uuid:${uuid}`, async () => {
+      const saved = await this.withLock(`state:${uuid}`, async () => {
+        const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
+        if (!session) throw new Error(`Session not found: ${uuid}`)
+        if (on) this.assertRemoteAllowed(session)
+        // Turning off what was never on leaves the record as it was.
+        if (!on && session.remoteControl === undefined) return session
+        const next: SessionMetadata = { ...session, remoteControl: on, remoteSessionId: null }
+        await writeJson(this.sessionPath(uuid), next)
+        return next
+      })
+      this.rearmIdleTimers(saved)
+      return await this.applyRemote(uuid) ?? saved
+    })
+  }
+
+  /**
+   * Open a session if need be, with Remote Control on.
+   *
+   * Refuses when someone switched it off: this is what another agent calls to
+   * reach the session, and it must not undo that.
+   */
+  async connect(uuid: string): Promise<SessionMetadata> {
+    const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
+    if (!session) throw new Error(`Session not found: ${uuid}`)
+    if (session.remoteControl === false) {
+      throw new RemoteControlError('Remote Control was switched off for this session. Turn it on with `session metadata <name> --remote-control true`.')
+    }
+    const TERMINAL: SessionStatus[] = ['succeeded', 'killed', 'failed']
+    if (TERMINAL.includes(session.status)) {
+      // Reopened in a terminal whatever it ran in before; the switch is saved
+      // against that, and only then is the process started.
+      this.assertRemoteAllowed({ ...session, useTmux: true })
+      const proj = await this.projectOf(session)
+      await this.withLock(`state:${uuid}`, async () => {
+        const fresh = await readJson<SessionMetadata>(this.sessionPath(uuid), session)
+        await writeJson(this.sessionPath(uuid), { ...fresh, remoteControl: true, remoteSessionId: null })
+      })
+      return this.reopen(uuid, proj.path, session.configDir, proj.defaultModel, proj.defaultEffort, { useTmux: true })
+    }
+    if (session.remoteControl !== true) await this.setRemoteControl(uuid, true)
+    else this.assertRemoteAllowed(session)
+    return await this.relaunch(uuid, ['sleeping'])
+      ?? await readJson<SessionMetadata>(this.sessionPath(uuid), session)
+  }
+
+  async remoteStatus(uuid: string): Promise<RemoteStatus> {
+    const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
+    if (!session) throw new Error(`Session not found: ${uuid}`)
+    const on = wantedRemote(session, this.remoteLauncher !== null) === 'on'
+    const status = (state: RemoteStatus['state']): RemoteStatus => ({
+      remoteControl: on, state, remoteSessionId: state === 'connected' ? session.remoteSessionId ?? null : null,
+    })
+    const remote = this.registry.getOrThrow(session.agentType).remote
+    if (!remote || !resolveUseTmux(session.useTmux)) return status('off')
+    if (['succeeded', 'killed', 'failed', 'sleeping'].includes(session.status)) return status(on ? 'not-running' : 'off')
+    if (session.status === 'spawning') return status(on ? 'starting' : 'off')
+    if (remote.launchedOn(handleFor(session)) !== on) return status('pending')
+    if (!on) return status('off')
+    return status(await remote.state(handleFor(session)).catch(() => 'unknown' as const))
+  }
+
+  /**
+   * A prompt reached the agent, or its turn was cut short. Reported by its
+   * hooks, and the only word there is of what happens over Remote Control.
+   */
+  async remoteEvent(uuid: string, event: RemoteEvent, remoteSessionId: string | null): Promise<void> {
+    const before = await this.withLock(`state:${uuid}`, async () => {
+      const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
+      if (!session) throw new Error(`Session not found: ${uuid}`)
+      if ((session.remoteSessionId ?? null) !== remoteSessionId) {
+        await writeJson(this.sessionPath(uuid), { ...session, remoteSessionId })
+      }
+      return session
+    })
+    // Does nothing unless the session still reads `running`.
+    if (event === 'end') return this.reconcileTurnEnd(uuid, '')
+    // Already on its way: the prompt came through `sendInput`, which does this.
+    if (!REST_STATES.includes(before.status) && !BUSY_STATES.includes(before.status)) return
+    await this.transition(uuid, 'running')
+    if (before.jsonlPath) this.watchForTurnEnd(uuid, before.jsonlPath)
+  }
+
+  /** Bring the running agent in line with the switch, if it can be done now.
+   *  Null when there was nothing to do or it has to wait. */
+  private async applyRemote(uuid: string): Promise<SessionMetadata | null> {
+    const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
+    if (!session || session.remoteControl === undefined || session.pendingPrompt) return null
+    const remote = this.registry.getOrThrow(session.agentType).remote
+    if (!remote || !resolveUseTmux(session.useTmux) || !REST_STATES.includes(session.status)) return null
+    const handle = handleFor(session)
+    const on = wantedRemote(session, this.remoteLauncher !== null) === 'on'
+    if (remote.launchedOn(handle) === on) return null
+    if (!await remote.atRest(handle).catch(() => false)) return null
+    return this.relaunch(uuid, REST_STATES)
+  }
+
+  /** Replace a session's process with a fresh one on the same conversation.
+   *  Null when it is not in one of the `from` states. */
+  private async relaunch(uuid: string, from: SessionStatus[]): Promise<SessionMetadata | null> {
+    // Taken out of circulation first, so that a prompt sent meanwhile is
+    // refused instead of being typed into a pane that is about to go.
+    const session = await this.withLock(`state:${uuid}`, async () => {
+      const fresh = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
+      if (!fresh || !from.includes(fresh.status) || !resolveUseTmux(fresh.useTmux)) return null
+      await writeJson(this.sessionPath(uuid), {
+        ...fresh, status: 'spawning', tmuxName: '', endedAt: null, idleSince: null, pendingPrompt: null,
+      } satisfies SessionMetadata)
+      return fresh
+    })
+    if (!session) return null
+    this.clearIdleSweeper(uuid)
+    const watcher = this.turnWatchers.get(uuid)
+    if (watcher) { watcher.close(); this.turnWatchers.delete(uuid) }
+
+    const adapter = this.registry.getOrThrow(session.agentType)
+    try {
+      if (session.status !== 'sleeping') await adapter.kill(handleFor(session)).catch(() => { /* already gone */ })
+      const proj = await this.projectOf(session)
+      await this.ensureMemorySymlink(session.agentType, session.configDir, proj.path)
+      const resumeCtx = {
+        claudeSessionUuid: session.claudeSessionUuid,
+        workspace: proj.path,
+        configDir: session.configDir,
+        model: session.model ?? proj.defaultModel,
+        effort: session.effort ?? proj.defaultEffort,
+      }
+      const handle = await adapter.resume(session.claudeSessionUuid, {
+        ...await this.launchFields(await this.launchRecord(uuid)),
+        workspace: resumeCtx.workspace,
+        configDir: resumeCtx.configDir,
+        model: resumeCtx.model,
+        effort: resumeCtx.effort,
+        mcpConfigPath: await this.ensureSessionMcpConfig(uuid, session.agentType),
+      })
+      const updated = await this.withLock(`state:${uuid}`, async () => {
+        const fresh = await readJson<SessionMetadata>(this.sessionPath(uuid), session)
+        const next: SessionMetadata = { ...fresh, tmuxName: handle.tmuxName, jsonlPath: handle.jsonlPath }
+        await writeJson(this.sessionPath(uuid), next)
+        return next
+      })
+      this.completeReopen(uuid, adapter, handle, resumeCtx).catch((err: unknown) => this.failLaunch(uuid, 'relaunch', err))
+      return updated
+    } catch (err) {
+      await this.failLaunch(uuid, 'relaunch', err)
+      throw err
+    }
+  }
+
+  private async failLaunch(uuid: string, what: string, err: unknown): Promise<void> {
+    const msg = (err as Error).message ?? String(err)
+    console.error(`[session-manager] ${what} failed for ${uuid}: ${msg}`)
+    try {
+      await this.transition(uuid, 'failed').catch(() => {})
+      const failed = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
+      if (failed) await writeJson(this.sessionPath(uuid), { ...failed, failureReason: msg })
+    } catch { /* ignore */ }
+  }
+
+  private async projectOf(session: SessionMetadata) {
+    if (!this.projectResolver) throw new Error('Cannot open session: project resolver not wired')
+    return this.projectResolver(session.projectId)
   }
 
   private fullName(raw: string): string {
@@ -1141,6 +1352,7 @@ export class SessionManager {
 
   private async launchSpawn(uuid: string, name: string | undefined, spawnConfig: SpawnConfig): Promise<SessionMetadata> {
     const adapter = this.registry.getOrThrow(spawnConfig.agentType)
+    if (spawnConfig.remoteControl) this.assertRemoteAllowed({ ...spawnConfig, name, metadata: {} })
     const mcpConfigPath = await this.ensureSessionMcpConfig(uuid, spawnConfig.agentType)
     const mcpConfigInline = spawnConfig.agentType === 'codex'
       ? this.buildCodexMcpArgs(uuid)
@@ -1168,7 +1380,7 @@ export class SessionManager {
     await this.ensureMemorySymlink(spawnConfig.agentType, effectiveConfigDir, spawnConfig.workspace)
     const outputSchemaPath = await this.ensureOutputSchemaPath(useTmux)
     const spawnedAt = Date.now()
-    const handle = await adapter.spawn({ ...spawnConfig, ...launchFields({ name }), useTmux, model: effectiveModel, configDir: effectiveConfigDir, mcpConfigPath, mcpConfigInline, outputSchemaPath })
+    const handle = await adapter.spawn({ ...spawnConfig, ...await this.launchFields({ id: uuid, name, remoteControl: spawnConfig.remoteControl || undefined }), useTmux, model: effectiveModel, configDir: effectiveConfigDir, mcpConfigPath, mcpConfigInline, outputSchemaPath })
 
     // Codex thread_id capture happens async in completeSpawn() via SQLite
     // (see captureCodexThreadId call after sendPrompt). We used to block here
@@ -1196,6 +1408,7 @@ export class SessionManager {
       cwdSlug: mangleCwd(spawnConfig.workspace),
       useTmux,
       keepAwake: spawnConfig.keepAwake ?? false,
+      remoteControl: spawnConfig.remoteControl || undefined,
       initialPrompt: spawnConfig.initialPrompt,
       finalResponse: null,
       tokenUsage: null,
@@ -1267,7 +1480,7 @@ export class SessionManager {
         console.warn(`[session-manager] tmux pane died for ${uuid}, respawning (attempt ${attempt + 1}/${MAX_ATTEMPTS})`)
         // Clean up dead tmux (best-effort) and respawn with fresh claude UUID.
         await adapter.kill(currentHandle).catch(() => {})
-        const newHandle = await adapter.spawn({ ...spawnConfig, ...launchFields(await this.launchRecord(uuid)) })
+        const newHandle = await adapter.spawn({ ...spawnConfig, ...await this.launchFields(await this.launchRecord(uuid)) })
         currentHandle = newHandle
 
         // Update the session record with the new tmux/claude handles.
@@ -1563,7 +1776,7 @@ export class SessionManager {
     const outputSchemaPath = await this.ensureOutputSchemaPath(false)
 
     const handle = await adapter.resume(session.claudeSessionUuid, {
-      ...launchFields(await this.launchRecord(uuid)),
+      ...await this.launchFields(await this.launchRecord(uuid)),
       workspace,
       // Must be the SAME configDir the session was spawned with: the harness
       // finds a conversation by scanning that dir and nothing else, so a
@@ -1646,7 +1859,7 @@ export class SessionManager {
         try {
           const mcpConfigPath = await this.ensureSessionMcpConfig(uuid)
           handle = await adapter.resume(session.claudeSessionUuid, {
-            ...launchFields(await this.launchRecord(uuid)),
+            ...await this.launchFields(await this.launchRecord(uuid)),
             workspace: proj.path,
             configDir: session.configDir,   // wake-up must use SAME configDir as spawn
             model: session.model ?? proj.defaultModel,
@@ -1949,6 +2162,11 @@ export class SessionManager {
 
     // Direct terminal transition. Every allowed pre-state (idle,
     // needs_input, running, sleeping) goes straight to 'succeeded'.
+    await this.withLock(`state:${uuid}`, async () => {
+      const fresh = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
+      // On until switched off or archived; a later reopen starts without it.
+      if (fresh?.remoteControl) await writeJson(this.sessionPath(uuid), { ...fresh, remoteControl: null, remoteSessionId: null })
+    })
     const succeeded = await this.transition(uuid, 'succeeded')
 
     // Terminal-report callback: if this session had a parent, deliver a
@@ -2077,6 +2295,14 @@ export class SessionManager {
     } else {
       this.clearIdleSweeper(uuid)
       this.clearBusyPoller(uuid)
+    }
+
+    // A switch flipped mid-turn has been waiting for this. Not awaited: the
+    // relaunch takes the state lock this method runs under.
+    if (REST_STATES.includes(newStatus) && updated.remoteControl !== undefined) {
+      this.applyRemote(uuid).catch((err: unknown) => {
+        console.warn(`[session-manager] remote control change failed for ${uuid}: ${(err as Error).message}`)
+      })
     }
 
     return updated
@@ -2257,7 +2483,7 @@ export class SessionManager {
     if (!session || !BUSY_STATES.includes(session.status)) return
 
     // keepAwake: skip entirely (session won't be swept anyway)
-    if (session.keepAwake) {
+    if (this.staysAwake(session)) {
       this.armBusyPoll(uuid, tmuxName, busySince)
       return
     }
@@ -2305,7 +2531,7 @@ export class SessionManager {
     if (!session) return
     if (!SWEEPABLE_IDLE_STATES.includes(session.status)) return
     // keepAwake: never warm-shutdown this session.
-    if (session.keepAwake) return
+    if (this.staysAwake(session)) return
     if (!resolveUseTmux(session.useTmux)) {
       // Symbolic sleep: record only, nothing to release.
       //
@@ -2352,7 +2578,7 @@ export class SessionManager {
     // Resume busy pollers for sessions stuck in 'busy' across a server restart.
     for (const s of sessions) {
       if (!BUSY_STATES.includes(s.status)) continue
-      if (s.keepAwake) continue
+      if (this.staysAwake(s)) continue
       // busySince approximated as lastActivityAt (the moment we entered busy).
       const busySince = s.lastActivityAt ? Date.parse(s.lastActivityAt) : now
       this.armBusyPoll(s.id, s.tmuxName, busySince)
@@ -2361,7 +2587,7 @@ export class SessionManager {
     if (this.idleTimeoutMs <= 0) return
     for (const s of sessions) {
       if (!SWEEPABLE_IDLE_STATES.includes(s.status)) continue
-      if (s.keepAwake) continue
+      if (this.staysAwake(s)) continue
       // Both modes — a headless session sleeps symbolically (armIdleSweeper).
       const since = s.idleSince ? Date.parse(s.idleSince) : Date.parse(s.endedAt ?? s.startedAt)
       const idleFor = now - since
@@ -2579,29 +2805,28 @@ export class SessionManager {
     // so turning it off has to re-arm them explicitly — and if the session
     // has already been sitting past the idle timeout the whole time, fire
     // warmShutdown now instead of waiting another full window.
-    if (patch.keepAwake !== undefined) {
-      if (next.keepAwake) {
-        this.clearIdleSweeper(uuid)
-        this.clearBusyPoller(uuid)
-      } else {
-        if (SWEEPABLE_IDLE_STATES.includes(next.status) && this.idleTimeoutMs > 0) {
-          const since = next.idleSince ? Date.parse(next.idleSince) : Date.parse(next.endedAt ?? next.startedAt)
-          const idleFor = Date.now() - since
-          if (idleFor >= this.idleTimeoutMs) {
-            this.warmShutdown(uuid).catch((err) => {
-              console.warn(`[session-manager] warmShutdown ${uuid.slice(0, 8)} after keepAwake=off failed: ${(err as Error).message}`)
-            })
-          } else {
-            this.armIdleSweeper(uuid)
-          }
-        } else if (BUSY_STATES.includes(next.status)) {
-          const busySince = next.lastActivityAt ? Date.parse(next.lastActivityAt) : Date.now()
-          this.armBusyPoll(uuid, next.tmuxName, busySince)
-        }
-      }
-    }
+    if (patch.keepAwake !== undefined) this.rearmIdleTimers(next)
 
     return next
+  }
+
+  private rearmIdleTimers(session: SessionMetadata): void {
+    const uuid = session.id
+    if (this.staysAwake(session)) {
+      this.clearIdleSweeper(uuid)
+      this.clearBusyPoller(uuid)
+    } else if (SWEEPABLE_IDLE_STATES.includes(session.status) && this.idleTimeoutMs > 0) {
+      const since = session.idleSince ? Date.parse(session.idleSince) : Date.parse(session.endedAt ?? session.startedAt)
+      if (Date.now() - since >= this.idleTimeoutMs) {
+        this.warmShutdown(uuid).catch((err) => {
+          console.warn(`[session-manager] warmShutdown ${uuid.slice(0, 8)} after keepAwake=off failed: ${(err as Error).message}`)
+        })
+      } else {
+        this.armIdleSweeper(uuid)
+      }
+    } else if (BUSY_STATES.includes(session.status)) {
+      this.armBusyPoll(uuid, session.tmuxName, session.lastActivityAt ? Date.parse(session.lastActivityAt) : Date.now())
+    }
   }
 
   /**
@@ -2653,7 +2878,7 @@ export class SessionManager {
     // Re-arm any busy pollers that were lost (e.g. from a previous iteration).
     for (const s of sessions) {
       if (!BUSY_STATES.includes(s.status)) continue
-      if (s.keepAwake) continue
+      if (this.staysAwake(s)) continue
       if (this.busyPollers.has(s.id)) continue
       const busySince = s.lastActivityAt ? Date.parse(s.lastActivityAt) : Date.now()
       this.armBusyPoll(s.id, s.tmuxName, busySince)
@@ -2663,7 +2888,7 @@ export class SessionManager {
     const now = Date.now()
     for (const s of sessions) {
       if (!SWEEPABLE_IDLE_STATES.includes(s.status)) continue
-      if (s.keepAwake) continue
+      if (this.staysAwake(s)) continue
       if (this.idleSweepers.has(s.id)) continue    // covered by primary timer
       const since = s.idleSince ? Date.parse(s.idleSince) : Date.parse(s.endedAt ?? s.startedAt)
       if (now - since >= this.idleTimeoutMs) {
@@ -2681,7 +2906,7 @@ export class SessionManager {
     if (!session) throw new Error(`Session not found: ${uuid}`)
 
     const adapter = this.registry.getOrThrow(session.agentType)
-    await adapter.resume(session.claudeSessionUuid, { ...launchFields(session), workspace })
+    await adapter.resume(session.claudeSessionUuid, { ...await this.launchFields(session), workspace })
     return session
   }
 
@@ -2740,7 +2965,7 @@ export class SessionManager {
     const outputSchemaPath = await this.ensureOutputSchemaPath(useTmux)
 
     const handle = await adapter.spawn({
-      ...launchFields(session),
+      ...await this.launchFields(session),
       projectId: session.projectId,
       agentType: session.agentType,
       initialPrompt: session.initialPrompt,
@@ -3035,7 +3260,7 @@ export class SessionManager {
     const adapter = this.registry.getOrThrow(config.agentType)
     const mcpConfigPath = await this.ensureSessionMcpConfig(uuid, config.agentType)
     const handle = await adapter.resume(config.harnessSessionId, {
-      ...launchFields(record),
+      ...await this.launchFields(record),
       workspace: config.workspace,
       configDir: config.configDir,
       model: effectiveModel,
@@ -3181,7 +3406,7 @@ export class SessionManager {
     // Regenerate MCP config on every reopen so token/URL updates take effect.
     const mcpConfigPath = await this.ensureSessionMcpConfig(uuid)
     const handle = await adapter.resume(session.claudeSessionUuid, {
-      ...launchFields(session),
+      ...await this.launchFields(session),
       workspace,
       configDir,
       model: effectiveModel,
@@ -3260,7 +3485,7 @@ export class SessionManager {
         await adapter.kill(currentHandle).catch(() => {})
         const mcpConfigPath = await this.ensureSessionMcpConfig(uuid)
         const fresh = await adapter.resume(resumeCtx.claudeSessionUuid, {
-          ...launchFields(await this.launchRecord(uuid)),
+          ...await this.launchFields(await this.launchRecord(uuid)),
           workspace: resumeCtx.workspace,
           configDir: resumeCtx.configDir,
           model: resumeCtx.model,
@@ -3391,6 +3616,9 @@ export class SessionManager {
       cwdSlug: original.cwdSlug,
       useTmux: targetUseTmux,
       keepAwake: original.keepAwake ?? false,
+      // Never on (see assertRemoteAllowed), and if the original ever had it,
+      // explicitly off: the shared conversation would reconnect by itself.
+      remoteControl: original.remoteControl === undefined ? undefined : null,
       initialPrompt: extraPrompt ? extraPrompt : `(fork of ${original.id.slice(0, 8)})`,
       finalResponse: null,
       tokenUsage: null,
@@ -3439,7 +3667,7 @@ export class SessionManager {
     // Spawn via adapter.resume — reuses the ORIGINAL claudeSessionUuid so
     // Claude loads that context. Fresh tmux name.
     const handle = await adapter.resume(original.claudeSessionUuid, {
-      ...launchFields(baseRecord),
+      ...await this.launchFields(baseRecord),
       workspace: spawnConfig.workspace,
       configDir: spawnConfig.configDir,
       model: effectiveModel,
@@ -3578,6 +3806,7 @@ export class SessionManager {
       `${this.sessionPath(uuid)}.bak`,
       this.mcpConfigPath(uuid),
       `${this.mcpConfigPath(uuid)}.bak`,
+      ...(this.remoteLauncher?.files(uuid) ?? []).flatMap((f) => [f, `${f}.bak`]),
     ]
     for (const p of candidates) {
       try {
