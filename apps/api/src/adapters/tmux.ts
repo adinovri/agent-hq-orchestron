@@ -3,7 +3,9 @@ import { promisify } from 'node:util'
 
 const execFile = promisify(execFileCb)
 
-export async function newSession(name: string, argv: string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<void> {
+export async function newSession(
+  name: string, argv: string[], cwd: string, env?: NodeJS.ProcessEnv, size?: { cols: number; rows: number },
+): Promise<void> {
   const envFlags: string[] = []
   if (env) {
     for (const [key, val] of Object.entries(env)) {
@@ -13,7 +15,7 @@ export async function newSession(name: string, argv: string[], cwd: string, env?
     }
   }
 
-  const tmuxArgs = ['new-session', '-d', '-s', name, ...envFlags, '-c', cwd, ...argv]
+  const tmuxArgs = ['new-session', '-d', '-s', name, ...(size ? ['-x', String(size.cols), '-y', String(size.rows)] : []), ...envFlags, '-c', cwd, ...argv]
 
   // When invoked from inside a systemd service scope, tmux's transient-scope creation
   // for pane cgroups is denied and the session dies within seconds. Wrap with

@@ -19,6 +19,7 @@ import {
 import { resolveClaudeTranscriptPath } from '../adapters/claude.js'
 import { SessionManager, SessionBusyError, SessionRefError } from '../domain/session-manager.js'
 import { SessionNameInvalidError, SessionNameTakenError } from '../domain/session-names.js'
+import { RemoteControlError } from '../domain/remote-control.js'
 
 const UPLOAD_ROOT = '/tmp/orchestron/uploads'
 
@@ -374,12 +375,12 @@ function parseCodexSqlite(codexHome: string, threadId: string): RolloutParsed {
   return { entries, lastTurnEndTs, lastUserTs, lastAssistantText, contextStats: null }
 }
 
-/** The response for a refused session name, or null when `err` is about
- *  something else. */
-function nameRefusal(err: unknown): { status: number; body: Record<string, unknown> } | null {
+/** The response for a refused session name or Remote Control request, or null
+ *  when `err` is about something else. */
+function refusal(err: unknown): { status: number; body: Record<string, unknown> } | null {
   if (err instanceof SessionNameInvalidError) return { status: 400, body: { error: err.message } }
   if (err instanceof SessionNameTakenError) return { status: 409, body: { error: err.message, ownerId: err.ownerId } }
-  if (err instanceof SessionBusyError) return { status: 409, body: { error: err.message } }
+  if (err instanceof SessionBusyError || err instanceof RemoteControlError) return { status: 409, body: { error: err.message } }
   return null
 }
 
@@ -451,6 +452,7 @@ export function sessionsPlugin(
             useTmux: fields.useTmux === 'false' ? false : undefined,
             keepAwake: fields.keepAwake === 'true' ? true : fields.keepAwake === 'false' ? false : undefined,
             name: fields.name || undefined,
+            remoteControl: fields.remoteControl === 'true' ? true : undefined,
           }
         }
       } else {
@@ -460,7 +462,7 @@ export function sessionsPlugin(
       const body = SpawnSessionBodySchema.safeParse(parsedBody)
       if (!body.success) return reply.code(400).send({ error: body.error.flatten() })
 
-      const { projectId, prompt, template, vars, detached, keepAwake, name } = body.data
+      const { projectId, prompt, template, vars, detached, keepAwake, name, remoteControl } = body.data
 
       let parentSessionId: string | undefined
       try {
@@ -469,7 +471,7 @@ export function sessionsPlugin(
         if (name !== undefined) await manager.assertNameAvailable(name)
       } catch (err) {
         if (err instanceof SessionRefError) return reply.code(404).send({ error: `parent: ${err.message}` })
-        const refused = nameRefusal(err)
+        const refused = refusal(err)
         if (refused) return reply.code(refused.status).send(refused.body)
         throw err
       }
@@ -579,9 +581,10 @@ export function sessionsPlugin(
         // applies the final `?? true`.
         useTmux: effectiveUseTmux,
         keepAwake,
+        remoteControl,
       }).catch((err: unknown) => {
         // Lost a race for the name since the check above.
-        const refused = nameRefusal(err)
+        const refused = refusal(err)
         if (!refused) throw err
         void reply.code(refused.status).send(refused.body)
         return null
@@ -858,7 +861,7 @@ export function sessionsPlugin(
         const coerced = headlessCoercion(adoptCoerced)
         return reply.code(201).send(coerced ? { ...session, coerced } : session)
       } catch (err: unknown) {
-        const refused = nameRefusal(err)
+        const refused = refusal(err)
         if (refused) return reply.code(refused.status).send(refused.body)
         const msg = (err as Error).message ?? 'adopt failed'
         if (msg.includes('not supported')) return reply.code(400).send({ error: msg })
@@ -962,6 +965,7 @@ export function sessionsPlugin(
         useTmux: z.boolean().optional(),
         keepAwake: z.boolean().optional(),
         name: z.string().optional(),
+        remoteControl: z.boolean().optional(),
       }).safeParse(req.body ?? {})
       if (!body.success) return reply.code(400).send({ error: body.error.flatten() })
       if (body.data.name !== undefined) {
@@ -973,7 +977,21 @@ export function sessionsPlugin(
         try {
           return await manager.rename(uuid, body.data.name)
         } catch (err: unknown) {
-          const refused = nameRefusal(err)
+          const refused = refusal(err)
+          if (refused) return reply.code(refused.status).send(refused.body)
+          const msg = (err as Error).message ?? ''
+          if (msg.includes('not found')) return reply.code(404).send({ error: msg })
+          throw err
+        }
+      }
+      if (body.data.remoteControl !== undefined) {
+        if (Object.keys(body.data).length > 1) {
+          return reply.code(400).send({ error: 'change remoteControl in a request of its own, without other fields' })
+        }
+        try {
+          return await manager.setRemoteControl(uuid, body.data.remoteControl)
+        } catch (err: unknown) {
+          const refused = refusal(err)
           if (refused) return reply.code(refused.status).send(refused.body)
           const msg = (err as Error).message ?? ''
           if (msg.includes('not found')) return reply.code(404).send({ error: msg })
@@ -1017,6 +1035,49 @@ export function sessionsPlugin(
         // a malformed request, not a lost race with the session's lifecycle.
         if (msg.includes('Cannot change mode')) return reply.code(400).send({ error: msg })
         if (msg.includes('Cannot edit')) return reply.code(409).send({ error: msg })
+        throw err
+      }
+    })
+
+    // Open the session if need be, with Remote Control on. Answers as soon as
+    // that is under way; poll GET …/remote for the connection.
+    app.post('/api/sessions/:uuid/connect', async (req, reply) => {
+      const { uuid } = req.params as { uuid: string }
+      try {
+        return await manager.connect(uuid)
+      } catch (err: unknown) {
+        const refused = refusal(err)
+        if (refused) return reply.code(refused.status).send(refused.body)
+        const msg = (err as Error).message ?? ''
+        if (msg.includes('not found')) return reply.code(404).send({ error: msg })
+        if (msg.includes('Session pool is full')) return reply.code(429).send({ error: msg })
+        if (msg.includes('Cannot reopen')) return reply.code(409).send({ error: msg })
+        throw err
+      }
+    })
+
+    app.get('/api/sessions/:uuid/remote', async (req, reply) => {
+      const { uuid } = req.params as { uuid: string }
+      try {
+        return await manager.remoteStatus(uuid)
+      } catch (err: unknown) {
+        const msg = (err as Error).message ?? ''
+        if (msg.includes('not found')) return reply.code(404).send({ error: msg })
+        throw err
+      }
+    })
+
+    // Called by remote-hook.js from inside the session.
+    app.post('/api/sessions/:uuid/remote-event', async (req, reply) => {
+      const { uuid } = req.params as { uuid: string }
+      const body = z.object({ event: z.enum(['prompt', 'end']), remoteSessionId: z.string().max(200).nullable() }).safeParse(req.body)
+      if (!body.success) return reply.code(400).send({ error: body.error.flatten() })
+      try {
+        await manager.remoteEvent(uuid, body.data.event, body.data.remoteSessionId)
+        return { ok: true }
+      } catch (err: unknown) {
+        const msg = (err as Error).message ?? ''
+        if (msg.includes('not found')) return reply.code(404).send({ error: msg })
         throw err
       }
     })
@@ -1273,7 +1334,7 @@ export function sessionsPlugin(
         const coerced = headlessCoercion(mode.coerced)
         return reply.code(201).send(coerced ? { ...cloned, coerced } : cloned)
       } catch (err: unknown) {
-        const refused = nameRefusal(err)
+        const refused = refusal(err)
         if (refused) return reply.code(refused.status).send(refused.body)
         const msg = (err as Error).message ?? ''
         if (msg.includes('Session pool is full')) return reply.code(429).send({ error: msg })
@@ -1496,7 +1557,7 @@ export function sessionsPlugin(
         // Before the transcript is written anywhere: adopt refusing the name
         // at the end would leave an orphaned file behind.
         try { await manager.assertNameAvailable(nameField) } catch (err) {
-          const refused = nameRefusal(err)
+          const refused = refusal(err)
           if (refused) return reply.code(refused.status).send(refused.body)
           throw err
         }

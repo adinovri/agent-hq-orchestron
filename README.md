@@ -31,6 +31,13 @@ file-based storage) as a TypeScript + Node.js + Next.js web app.
   the same name, so it is also what you see in the prompt box, the terminal
   title and `/resume`. See
   [Session names](docs/USAGE.md#session-names).
+- **Remote Control (opt-in)** — a switch per named Claude session, like
+  keep-awake. On, you can talk to that session directly from claude.ai or the
+  Claude app, and from your other Claude sessions; off, it only listens to
+  Orchestron. `orchestron session connect tax-report` opens a session and
+  waits until it is reachable. Off for the whole instance until you set
+  `"enableRemoteControl": true`. See
+  [Remote Control](docs/USAGE.md#remote-control).
 - **Headless mode (opt-in)** — untick *Use tmux* on a spawn (or set the
   project default) and the session runs without an interactive TUI: each
   turn is its own `claude -p --resume` / `codex exec resume` child process,
