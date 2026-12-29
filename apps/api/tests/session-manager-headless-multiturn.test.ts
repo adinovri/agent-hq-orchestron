@@ -269,10 +269,10 @@ describe('headless multi-turn', () => {
     await waitFor(mgr, s.id, (r) => r.status === 'sleeping', 'swept to sleeping')
     expect(adapter.kill).not.toHaveBeenCalled()
 
-    await mgr.sendInput(s.id, 'turn two')
+    expect((await mgr.sendInput(s.id, 'turn two')).status).toBe('running')
     finish(2, { exitCode: 0 })
-    await waitFor(mgr, s.id, (r) => r.status === 'idle', 'idle after turn 2')
-    // ...and straight back to sleep, since the sweeper re-arms on every idle.
+    // Straight back to sleep, since the sweeper re-arms on every idle. Not
+    // waiting for that idle: at 1ms it can come and go between two polls.
     await waitFor(mgr, s.id, (r) => r.status === 'sleeping', 'asleep again')
   })
 
