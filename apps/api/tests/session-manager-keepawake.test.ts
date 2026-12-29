@@ -502,6 +502,28 @@ describe('a prompt sent during a turn', () => {
     expect(status()).toBe('idle')
   }, 15_000)
 
+  it('tells the agent which prompt it stops, unless the queue goes on', async () => {
+    const id = 'dddddddd-4444-0000-0000-000000000008'
+    const interrupt = vi.fn(async () => {})
+    const { mgr, write, status } = await setup(id, queue('enqueue'), { interrupt })
+    await mgr.interrupt(id)
+    expect(interrupt).not.toHaveBeenCalled()
+    await write(queue('dequeue'), interrupted, typed('two'))
+    await mgr.interrupt(id)
+    expect(interrupt).toHaveBeenCalledWith(expect.anything(), 'two')
+    expect(status()).toBe('idle')
+  }, 15_000)
+
+  it('runs on for a prompt that comes in during an interrupt', async () => {
+    const id = 'dddddddd-4444-0000-0000-000000000009'
+    let send = async () => {}
+    const { mgr, write, status } = await setup(id, queue('enqueue'), { interrupt: () => send() })
+    await write(queue('remove'), answer)
+    send = async () => { await mgr.sendInput(id, 'three') }
+    await mgr.interrupt(id)
+    expect(status()).toBe('running')
+  }, 15_000)
+
   it('does not keep the session running for ever when it never shows up', async () => {
     const { write, status } = await setup('dddddddd-4444-0000-0000-000000000006', '')
     await write(answer, end)

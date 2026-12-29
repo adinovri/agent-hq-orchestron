@@ -23,7 +23,7 @@ import {
   sessionNameLookupKeys,
 } from '@agent-hq-orchestron/shared'
 import { SessionNameInvalidError, SessionNameLedger, SessionNameTakenError } from './session-names.js'
-import { TurnTracker } from './turn-tracker.js'
+import { TurnTracker, promptOf } from './turn-tracker.js'
 import { claudeCommands, listProcesses, unknownDescendants } from './background-commands.js'
 import { RemoteControlError, RemoteControlLauncher, wantedRemote, type RemoteControlConfig, type RemoteEvent } from './remote-control.js'
 import type { AdapterRegistry } from '../adapters/registry.js'
@@ -2203,12 +2203,21 @@ export class SessionManager {
 
     // Send Escape via tmux — Claude TUI interprets as interrupt-turn.
     // Fallback silently if tmux is dead.
+    const watcher = this.turnWatchers.get(uuid)
+    const adapter = this.registry.get(session.agentType)
     try {
-      const tmux = await import('../adapters/tmux.js')
-      await tmux.sendKeys(handle.tmuxName, 'Escape')
+      if (adapter?.interrupt && session.status === 'running' && !goesOn) {
+        const { lines } = await readJsonlFrom(session.jsonlPath, 0).catch(() => ({ lines: [] }))
+        await adapter.interrupt(handle, lines.map(promptOf).filter((p) => p !== null).at(-1) ?? null)
+      } else {
+        const tmux = await import('../adapters/tmux.js')
+        await tmux.sendKeys(handle.tmuxName, 'Escape')
+      }
     } catch { /* ignore */ }
 
     if (goesOn) return session
+    // The next prompt came in meanwhile, and the session runs on for that.
+    if (watcher && this.turnWatchers.has(uuid) && this.turnWatchers.get(uuid) !== watcher) return session
 
     // Interrupted turns write '[Request interrupted by user]' but NO
     // `turn_duration` event, so the tailer/safety-net won't auto-transition.
@@ -2225,8 +2234,9 @@ export class SessionManager {
         const { hasBg } = await this.probePaneDescendants(session.tmuxName, session.agentType)
         if (hasBg) nextStatus = 'busy'
       }
-      const updated = await this.transition(uuid, nextStatus).catch(() => session)
-      return updated
+      // The transcript may have told the watcher already.
+      return this.transition(uuid, nextStatus)
+        .catch(async () => await readJson<SessionMetadata | null>(this.sessionPath(uuid), null) ?? session)
     }
     return session
   }

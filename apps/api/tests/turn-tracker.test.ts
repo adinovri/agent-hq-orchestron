@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { TurnTracker } from '../src/domain/turn-tracker.js'
+import { TurnTracker, promptOf } from '../src/domain/turn-tracker.js'
 
 // Lines as Claude Code 2.1.358 writes them, cut to what matters.
 const prompt = { type: 'user', promptSource: 'typed', message: { content: 'hello' } }
@@ -110,5 +110,25 @@ describe('TurnTracker', () => {
 
   it('survives lines it does not know', () => {
     expect(run([null, 3, {}, { type: 'user' }, { type: 'system' }, { type: 'mode' }])).toEqual([])
+  })
+})
+
+describe('promptOf', () => {
+  it('gives prompts and commands as they were typed', () => {
+    expect(promptOf(prompt)).toBe('hello')
+    expect(promptOf({ type: 'user', message: { content: [{ type: 'image' }, { type: 'text', text: 'look' }] } })).toContain('look')
+    expect(promptOf(skill[0])).toBe('/hello')
+    const withArgs = '<command-message>greet</command-message>\n<command-name>/greet</command-name>\n<command-args>the world</command-args>'
+    expect(promptOf({ type: 'user', message: { content: withArgs } })).toBe('/greet the world')
+  })
+
+  it('gives nothing for other lines', () => {
+    const others = [
+      answer, end, skill[1], model[0], model[2], null, { type: 'user' },
+      { type: 'user', message: { content: [{ type: 'tool_result', content: 'x' }] } },
+      { type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } },
+      { type: 'user', isCompactSummary: true, message: { content: 'This session is being continued' } },
+    ]
+    expect(others.map(promptOf)).toEqual(others.map(() => null))
   })
 })

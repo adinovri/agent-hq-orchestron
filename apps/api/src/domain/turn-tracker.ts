@@ -110,6 +110,18 @@ export class TurnTracker {
   }
 }
 
+/** The prompt that a transcript line holds, as it was typed. */
+export function promptOf(raw: unknown): string | null {
+  const line = raw as Line | null
+  if (line?.type !== 'user' || line.isMeta || line.isSidechain || line.isCompactSummary) return null
+  const content = line.message?.content
+  if (isCommandOutput(content) || isInterruption(content) || isToolResult(content)) return null
+  const text = typeof content === 'string' ? content : blocks(content).map((b) => b?.text ?? '').join('\n')
+  const command = /<command-name>(.*?)<\/command-name>/.exec(text)
+  if (!command || !text.startsWith('<command-')) return text || null
+  return `${command[1]} ${/<command-args>([\s\S]*)<\/command-args>/.exec(text)?.[1] ?? ''}`.trim()
+}
+
 function isCommandName(content: unknown): boolean {
   return typeof content === 'string' && content.startsWith('<command-name>')
 }

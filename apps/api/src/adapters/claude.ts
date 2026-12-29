@@ -60,6 +60,25 @@ function inputLineShown(pane: string): boolean {
 }
 
 
+const squash = (s: string): string => s.replace(/\s+/g, '')
+
+/** What is on the input line, without whitespace since the pane wraps and
+ *  indents. When there is more than fits, the rule above it says so, and a low
+ *  pane cuts off the one below. */
+function inputText(pane: string): string | null {
+  const lines = pane.split('\n')
+  const rules = lines.flatMap((l, i) => (/^─{3}/.test(l) ? [i] : []))
+  if (/^─+ ↑/.test(lines[rules.at(-1) ?? 0]!)) rules.push(lines.length)
+  const [top, bottom] = rules.slice(-2)
+  return top === undefined || bottom === undefined ? null : squash(lines.slice(top + 1, bottom).join('')).replace(/^❯/, '')
+}
+
+/** Whether that is (the visible part of) a prompt. A long one may be folded. */
+function isFrom(prompt: string, input: string): boolean {
+  const whole = squash(prompt)
+  return input.split(/\[Pastedtext#\d+(?:\+\d+lines)?\]/).every((part) => whole.includes(part))
+}
+
 /** Claude Code's one-time question before Remote Control is used on a machine.
  *  Both options have to be there as options: the words alone may just as well
  *  be part of a conversation on screen. */
@@ -756,6 +775,38 @@ export class ClaudeAdapter implements AgentAdapter {
     return await tmux.capturePane(handle.tmuxName) !== before
   }
 
+  async interrupt(handle: TmuxHandle, prompt: string | null): Promise<void> {
+    await this.whileTyping(handle.tmuxName, async () => {
+      const look = async () => inputText(await tmux.capturePane(handle.tmuxName))
+      const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
+      const before = await look()
+      await tmux.sendKeys(handle.tmuxName, 'Escape')
+      if (!prompt) return
+
+      // Before it has answered anything, Claude takes the prompt back and puts
+      // it on the input line, unless someone is writing there.
+      const putBack = (now: string | null): now is string => !!now && now !== before && isFrom(prompt, now)
+      const within = async (ms: number, done: (now: string | null) => boolean) => {
+        const deadline = Date.now() + ms
+        let now = await look()
+        while (!done(now) && Date.now() < deadline) {
+          await pause(100)
+          now = await look()
+        }
+        return now
+      }
+      let now = await within(1_000, putBack)
+      // Esc twice clears the line, and keeps it in the history. On an empty
+      // line it would open a dialog, so only press while the text is there.
+      for (let i = 0; i < 3 && putBack(now); i++) {
+        await tmux.sendKeys(handle.tmuxName, 'Escape')
+        await pause(100)
+        await tmux.sendKeys(handle.tmuxName, 'Escape')
+        now = await within(1_000, (text) => !putBack(text))
+      }
+    })
+  }
+
   async closeDialog(handle: TmuxHandle): Promise<boolean> {
     // One Esc may only leave a menu or a search field within the dialog.
     for (let i = 0; i < 4; i++) {
@@ -784,8 +835,6 @@ export class ClaudeAdapter implements AgentAdapter {
     // beat more for the TUI to settle (welcome banners, MCP-auth warnings)
     // before pressing Enter. Otherwise Enter races the text or gets
     // consumed by a still-settling banner and the prompt sits stuck.
-    // The pane wraps and indents, so compare without whitespace.
-    const squash = (s: string) => s.replace(/\s+/g, '')
     const marker = squash(prompt).slice(-40)
     const deadline = Date.now() + 3_000
     while (Date.now() < deadline) {

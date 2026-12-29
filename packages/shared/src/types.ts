@@ -416,6 +416,10 @@ export interface AgentAdapter {
   dialogOpen?(handle: TmuxHandle): Promise<boolean>
   /** Close it with Esc, which would interrupt a turn. False when it stays. */
   closeDialog?(handle: TmuxHandle): Promise<boolean>
+  /** Stop the turn. `prompt` is what it was working on: an agent that puts it
+   *  back on its input line has to clear that, or the next prompt joins it.
+   *  Anything else on that line stays. Without this, Esc is all there is. */
+  interrupt?(handle: TmuxHandle, prompt: string | null): Promise<void>
   /** Whether the pane shows that the agent is doing something. */
   atWork?(handle: TmuxHandle): Promise<boolean>
   /** Present on harnesses that support Remote Control. */
