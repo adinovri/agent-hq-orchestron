@@ -39,7 +39,7 @@ function makeManager(adapter: AgentAdapter = makeAdapter(), over: { enabled?: bo
   registry.register('codex', { ...makeAdapter(), remote: undefined } as AgentAdapter)
   const mgr = new SessionManager({
     dataDir: tmpDir, maxConcurrent: 20, idleTimeoutMs: over.idleTimeoutMs, busyPollMs: over.busyPollMs, busyMaxAgeMs: over.busyMaxAgeMs,
-    remoteControl: over.enabled === false ? undefined : { apiUrl: 'http://127.0.0.1:1', token: 'tok', hookScriptPath: '/x/remote-hook.js' },
+    remoteControl: over.enabled === false ? undefined : { apiUrl: 'http://127.0.0.1:1', token: 'tok', hookScriptPath: '/x/remote-hook.js', answerMs: 100 },
   }, registry)
   mgr.setProjectResolver(async () => ({ path: tmpDir }))
   return mgr
@@ -94,8 +94,12 @@ describe('switching on', () => {
     const settings = JSON.parse(fs.readFileSync((remote as { settingsPath: string }).settingsPath, 'utf8'))
     expect(settings.crossSessionInbound).toBe('accept')
     const hook = settings.hooks.UserPromptSubmit[0].hooks[0]
+    const askPath = path.join(tmpDir, 'remote-control', `${A}.ask`)
+    expect(fs.existsSync(askPath)).toBe(true)
+    // Its output names the file to watch, so Claude has to wait for it.
+    expect(settings.hooks.SessionStart[0].hooks[0].async).toBe(false)
     expect(JSON.stringify(settings)).not.toContain('tok"')
-    expect(JSON.parse(fs.readFileSync(hook.args[1], 'utf8'))).toEqual({ apiUrl: 'http://127.0.0.1:1', token: 'tok', sessionId: A })
+    expect(JSON.parse(fs.readFileSync(hook.args[1], 'utf8'))).toEqual({ apiUrl: 'http://127.0.0.1:1', token: 'tok', sessionId: A, askPath })
     expect(fs.statSync(hook.args[1]).mode & 0o077).toBe(0)
     await until('idle')
   })
@@ -277,6 +281,64 @@ describe('connect', () => {
     await makeManager(adapter).connect(seed({ status: 'sleeping' }))
     await until('failed')
     await vi.waitFor(() => expect(read().failureReason).toContain('one-time approval'))
+  })
+})
+
+describe('asking a session about its connection', () => {
+  const askPath = () => path.join(tmpDir, 'remote-control', `${A}.ask`)
+  /** Claude's side: runs the hook when the file changes. */
+  function answering(mgr: SessionManager, id: () => string | null) {
+    fs.mkdirSync(path.dirname(askPath()), { recursive: true })
+    fs.writeFileSync(askPath(), '')
+    let last = ''
+    let asked = 0
+    const t = setInterval(() => {
+      const now = fs.readFileSync(askPath(), 'utf8')
+      if (now === last) return
+      last = now
+      asked += 1
+      void mgr.remoteEvent(A, 'state', id())
+    }, 5)
+    return { asked: () => asked, stop: () => clearInterval(t) }
+  }
+  const footer = (state: string) => makeAdapter({ remote: {
+    launchedOn: (h: TmuxHandle) => h.tmuxName.endsWith('-rc'), atRest: async () => true, state: vi.fn().mockResolvedValue(state),
+  } } as Partial<AgentAdapter>)
+
+  it('finds the connection when the footer hides it, and leaves the status alone', async () => {
+    const mgr = makeManager(footer('unknown'))
+    seed({ remoteControl: true, tmuxName: 't0-rc' })
+    const claude = answering(mgr, () => 'session_abc')
+    expect(await mgr.remoteStatus(A)).toEqual({ remoteControl: true, state: 'connected', remoteSessionId: 'session_abc' })
+    expect(await mgr.remoteStatus(A)).toMatchObject({ state: 'connected' })
+    expect(claude.asked()).toBe(1)
+    expect(read()).toMatchObject({ status: 'idle', remoteSessionId: 'session_abc' })
+    claude.stop()
+  })
+
+  it('knows the id before the first prompt when the footer shows the connection', async () => {
+    const mgr = makeManager(footer('connected'))
+    seed({ remoteControl: true, tmuxName: 't0-rc' })
+    const claude = answering(mgr, () => 'session_abc')
+    expect((await mgr.remoteStatus(A)).remoteSessionId).toBe('session_abc')
+    claude.stop()
+  })
+
+  it('sees a connection come up between two questions', async () => {
+    const mgr = makeManager(footer('unknown'))
+    seed({ remoteControl: true, tmuxName: 't0-rc' })
+    let id: string | null = null
+    const claude = answering(mgr, () => id)
+    expect((await mgr.remoteStatus(A)).state).toBe('unknown')
+    id = 'session_abc'
+    await new Promise((r) => setTimeout(r, 5))
+    expect((await mgr.remoteStatus(A)).state).toBe('connected')
+    claude.stop()
+  })
+
+  it.each(['unknown', 'connected'])('goes by the footer (%s) when nothing answers', async (shown) => {
+    seed({ remoteControl: true, tmuxName: 't0-rc' })
+    expect(await makeManager(footer(shown)).remoteStatus(A)).toEqual({ remoteControl: true, state: shown, remoteSessionId: null })
   })
 })
 

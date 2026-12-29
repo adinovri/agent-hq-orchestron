@@ -75,6 +75,11 @@ export class SessionRefError extends Error {
   }
 }
 
+/** How long an answer about the connection is good for, and how long to leave
+ *  a session alone that gave none. */
+const REMOTE_REPORT_TTL_MS = 30_000
+const REMOTE_SILENCE_TTL_MS = 10_000
+
 function transcriptSize(jsonlPath: string): number {
   try {
     return fs.statSync(jsonlPath).size
@@ -698,6 +703,10 @@ export class SessionManager {
   private readonly instanceLabel: string | undefined
   private readonly names: SessionNameLedger
   private readonly remoteLauncher: RemoteControlLauncher | null
+  /** What each session's hooks last said about its connection: the remote
+   *  session's id, null for none, undefined if they gave no answer. */
+  private readonly remoteReports = new Map<string, { tmuxName: string; at: number; remoteSessionId: string | null | undefined }>()
+  private readonly remoteQuestions = new Map<string, { answer: Promise<string | null | undefined>; settle: (id: string | null | undefined) => void }>()
   private readonly busyPollMs: number
   private readonly busyMaxAgeMs: number
   // Optional — needed only for the wake-up path (sleeping → spawning). Kept
@@ -873,12 +882,50 @@ export class SessionManager {
     if (session.status === 'spawning') return status(on ? 'starting' : 'off')
     if (remote.launchedOn(handleFor(session)) !== on) return status('pending')
     if (!on) return status('off')
-    return status(await remote.state(handleFor(session)).catch(() => 'unknown' as const))
+    const shown = await remote.state(handleFor(session)).catch(() => 'unknown' as const)
+    if (shown === 'failed' || shown === 'connecting') return status(shown)
+    // Claude's footer has room for its indicator or not, depending on the
+    // user's own status line. Its hooks always know.
+    const id = await this.askRemote(session)
+    return id ? { ...status('connected'), remoteSessionId: id } : status(shown)
   }
 
   /**
-   * A prompt reached the agent, or its turn was cut short. Reported by its
-   * hooks, and the only word there is of what happens over Remote Control.
+   * Have the session's own hooks say what it is connected as. Null when it
+   * isn't, undefined when nothing answers: a Claude Code launched before this
+   * existed, or a policy that turns hooks off.
+   */
+  private async askRemote(session: SessionMetadata): Promise<string | null | undefined> {
+    const last = this.remoteReports.get(session.id)
+    // "Not connected" is asked again every time, since it is what someone
+    // waiting for a connection wants to see change.
+    if (last && last.tmuxName === session.tmuxName && last.remoteSessionId !== null) {
+      const ttl = last.remoteSessionId ? REMOTE_REPORT_TTL_MS : REMOTE_SILENCE_TTL_MS
+      if (Date.now() - last.at < ttl) return last.remoteSessionId
+    }
+    let question = this.remoteQuestions.get(session.id)
+    if (!question) {
+      let settle!: (id: string | null | undefined) => void
+      const answer = new Promise<string | null | undefined>((resolve) => { settle = resolve })
+      question = { answer, settle }
+      this.remoteQuestions.set(session.id, question)
+      const giveUp = setTimeout(() => this.remoteReported(session, undefined), this.remoteLauncher!.answerMs)
+      answer.finally(() => clearTimeout(giveUp))
+      await this.remoteLauncher!.ask(session.id).catch(() => this.remoteReported(session, undefined))
+    }
+    return question.answer
+  }
+
+  private remoteReported(session: SessionMetadata, remoteSessionId: string | null | undefined): void {
+    this.remoteReports.set(session.id, { tmuxName: session.tmuxName, at: Date.now(), remoteSessionId })
+    this.remoteQuestions.get(session.id)?.settle(remoteSessionId)
+    this.remoteQuestions.delete(session.id)
+  }
+
+  /**
+   * A prompt reached the agent, its turn was cut short, or it was asked about
+   * its connection. Reported by its hooks, and the only word there is of what
+   * happens over Remote Control.
    */
   async remoteEvent(uuid: string, event: RemoteEvent, remoteSessionId: string | null): Promise<void> {
     const before = await this.withLock(`state:${uuid}`, async () => {
@@ -889,6 +936,8 @@ export class SessionManager {
       }
       return session
     })
+    this.remoteReported(before, remoteSessionId)
+    if (event === 'state') return
     // Does nothing unless the session still reads `running`.
     if (event === 'end') return this.reconcileTurnEnd(uuid, '')
     // Already on its way: the prompt came through `sendInput`, which does this.

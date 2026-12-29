@@ -1907,9 +1907,11 @@ says what to run.
   and then `session connect` it, which opens the same conversation again.
 - `session connect` refuses when someone switched Remote Control off, so an
   agent using it can't undo your choice.
-- `connect` reports `connected`, or `unknown` when Claude is open but its
-  footer shows nothing either way. `remoteSessionId` is filled in after the
-  first prompt.
+- `connect` reports `connected`, with the `remoteSessionId`. Orchestron asks
+  the session's own hooks, which takes Claude Code 2.1.199 or later. Where
+  hooks are off, and for a Claude that was already open when you updated
+  Orchestron, it goes by Claude's footer. `unknown` means that neither showed a
+  connection.
 
 **"Do this in session X".** To open sessions by name without touching the
 CLI, let a Claude Code session on that machine do it. `skills/orchestron-sessions`

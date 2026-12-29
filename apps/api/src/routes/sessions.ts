@@ -1070,7 +1070,7 @@ export function sessionsPlugin(
     // Called by remote-hook.js from inside the session.
     app.post('/api/sessions/:uuid/remote-event', async (req, reply) => {
       const { uuid } = req.params as { uuid: string }
-      const body = z.object({ event: z.enum(['prompt', 'end']), remoteSessionId: z.string().max(200).nullable() }).safeParse(req.body)
+      const body = z.object({ event: z.enum(['prompt', 'end', 'state']), remoteSessionId: z.string().max(200).nullable() }).safeParse(req.body)
       if (!body.success) return reply.code(400).send({ error: body.error.flatten() })
       try {
         await manager.remoteEvent(uuid, body.data.event, body.data.remoteSessionId)

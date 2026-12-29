@@ -21,8 +21,8 @@ orchestron session connect X --json
 
 It finds the session, opens it if it is asleep or finished, turns Remote
 Control on and waits until it is connected. Report `name`, `state` and
-`remoteSessionId` (which may still be null: Claude gives it with the first
-prompt).
+`remoteSessionId` (which may still be null for a session that was opened before
+Orchestron was updated).
 
 | What you get | What to do |
 |---|---|
