@@ -889,17 +889,20 @@ export class SessionManager {
     if (before.jsonlPath) this.watchForTurnEnd(uuid, before.jsonlPath)
   }
 
+  /** The running process was launched with the switch the other way. */
+  private remoteOutOfStep(session: SessionMetadata): boolean {
+    const remote = this.registry.getOrThrow(session.agentType).remote
+    if (session.remoteControl === undefined || !remote || !resolveUseTmux(session.useTmux)) return false
+    return remote.launchedOn(handleFor(session)) !== (wantedRemote(session, this.remoteLauncher !== null) === 'on')
+  }
+
   /** Bring the running agent in line with the switch, if it can be done now.
    *  Null when there was nothing to do or it has to wait. */
   private async applyRemote(uuid: string): Promise<SessionMetadata | null> {
     const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
-    if (!session || session.remoteControl === undefined || session.pendingPrompt) return null
-    const remote = this.registry.getOrThrow(session.agentType).remote
-    if (!remote || !resolveUseTmux(session.useTmux) || !REST_STATES.includes(session.status)) return null
-    const handle = handleFor(session)
-    const on = wantedRemote(session, this.remoteLauncher !== null) === 'on'
-    if (remote.launchedOn(handle) === on) return null
-    if (!await remote.atRest(handle).catch(() => false)) return null
+    if (!session || session.pendingPrompt || !REST_STATES.includes(session.status) || !this.remoteOutOfStep(session)) return null
+    const { remote } = this.registry.getOrThrow(session.agentType)
+    if (!await remote!.atRest(handleFor(session)).catch(() => false)) return null
     return this.relaunch(uuid, REST_STATES)
   }
 
@@ -2482,14 +2485,16 @@ export class SessionManager {
     const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
     if (!session || !BUSY_STATES.includes(session.status)) return
 
-    // keepAwake: skip entirely (session won't be swept anyway)
-    if (this.staysAwake(session)) {
+    // keepAwake: skip entirely (session won't be swept anyway), unless a
+    // Remote Control switch is waiting for the background commands to finish.
+    const awake = this.staysAwake(session)
+    if (awake && !this.remoteOutOfStep(session)) {
       this.armBusyPoll(uuid, tmuxName, busySince)
       return
     }
 
     // Guardrail: busy too long → force idle
-    if (Date.now() - busySince >= this.busyMaxAgeMs) {
+    if (!awake && Date.now() - busySince >= this.busyMaxAgeMs) {
       console.warn(
         `[session-manager] busy-cap: session ${uuid.slice(0, 8)} exceeded busyMaxAgeMs (${this.busyMaxAgeMs}ms), forcing → idle`,
       )
@@ -2578,7 +2583,7 @@ export class SessionManager {
     // Resume busy pollers for sessions stuck in 'busy' across a server restart.
     for (const s of sessions) {
       if (!BUSY_STATES.includes(s.status)) continue
-      if (this.staysAwake(s)) continue
+      if (this.staysAwake(s) && !this.remoteOutOfStep(s)) continue
       // busySince approximated as lastActivityAt (the moment we entered busy).
       const busySince = s.lastActivityAt ? Date.parse(s.lastActivityAt) : now
       this.armBusyPoll(s.id, s.tmuxName, busySince)
@@ -2812,7 +2817,7 @@ export class SessionManager {
 
   private rearmIdleTimers(session: SessionMetadata): void {
     const uuid = session.id
-    if (this.staysAwake(session)) {
+    if (this.staysAwake(session) && !(BUSY_STATES.includes(session.status) && this.remoteOutOfStep(session))) {
       this.clearIdleSweeper(uuid)
       this.clearBusyPoller(uuid)
     } else if (SWEEPABLE_IDLE_STATES.includes(session.status) && this.idleTimeoutMs > 0) {
@@ -2878,7 +2883,7 @@ export class SessionManager {
     // Re-arm any busy pollers that were lost (e.g. from a previous iteration).
     for (const s of sessions) {
       if (!BUSY_STATES.includes(s.status)) continue
-      if (this.staysAwake(s)) continue
+      if (this.staysAwake(s) && !this.remoteOutOfStep(s)) continue
       if (this.busyPollers.has(s.id)) continue
       const busySince = s.lastActivityAt ? Date.parse(s.lastActivityAt) : Date.now()
       this.armBusyPoll(s.id, s.tmuxName, busySince)

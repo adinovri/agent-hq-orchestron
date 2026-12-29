@@ -33,12 +33,12 @@ function makeAdapter(over?: Partial<AgentAdapter>) {
   } satisfies AgentAdapter
 }
 
-function makeManager(adapter: AgentAdapter = makeAdapter(), over: { enabled?: boolean; idleTimeoutMs?: number } = {}) {
+function makeManager(adapter: AgentAdapter = makeAdapter(), over: { enabled?: boolean; idleTimeoutMs?: number; busyPollMs?: number; busyMaxAgeMs?: number } = {}) {
   const registry = new AdapterRegistry()
   registry.register('claude', adapter)
   registry.register('codex', { ...makeAdapter(), remote: undefined } as AgentAdapter)
   const mgr = new SessionManager({
-    dataDir: tmpDir, maxConcurrent: 20, idleTimeoutMs: over.idleTimeoutMs,
+    dataDir: tmpDir, maxConcurrent: 20, idleTimeoutMs: over.idleTimeoutMs, busyPollMs: over.busyPollMs, busyMaxAgeMs: over.busyMaxAgeMs,
     remoteControl: over.enabled === false ? undefined : { apiUrl: 'http://127.0.0.1:1', token: 'tok', hookScriptPath: '/x/remote-hook.js' },
   }, registry)
   mgr.setProjectResolver(async () => ({ path: tmpDir }))
@@ -107,6 +107,22 @@ describe('switching on', () => {
     expect(adapter.resume).not.toHaveBeenCalled()
     expect((await mgr.remoteStatus(A)).state).toBe('pending')
     await mgr.transition(A, 'idle')
+    await vi.waitFor(() => expect(adapter.resume).toHaveBeenCalledTimes(1))
+    await until('idle')
+  })
+
+  it.each([true, false])('waits for background commands to finish, then does it (switching %s, kept awake)', async (on) => {
+    const adapter = makeAdapter()
+    const mgr = makeManager(adapter, { busyPollMs: 5, busyMaxAgeMs: 0 })
+    let hasBg = true
+    vi.spyOn(mgr as unknown as { probePaneDescendants: () => Promise<unknown> }, 'probePaneDescendants')
+      .mockImplementation(async () => ({ hasBg, samples: [] }))
+    seed({ status: 'busy', keepAwake: true, remoteControl: !on, tmuxName: on ? 't0' : 't0-rc' })
+    await mgr.setRemoteControl(A, on)
+    await new Promise((r) => setTimeout(r, 40))
+    expect(adapter.kill).not.toHaveBeenCalled()
+    expect((await mgr.remoteStatus(A)).state).toBe('pending')
+    hasBg = false
     await vi.waitFor(() => expect(adapter.resume).toHaveBeenCalledTimes(1))
     await until('idle')
   })
