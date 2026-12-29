@@ -54,19 +54,14 @@ export async function capturePane(sessionName: string): Promise<string> {
   return stdout
 }
 
-export async function setBuffer(sessionName: string, text: string): Promise<void> {
-  await execFile('tmux', ['set-buffer', '-t', sessionName, text])
-}
-
-export async function pasteBuffer(sessionName: string): Promise<void> {
-  await execFile('tmux', ['paste-buffer', '-t', sessionName])
-}
-
 /** Paste through a buffer of the session's own, bracketed where the program
- *  asks for it. The unnamed buffer `setBuffer` fills is shared by the whole
- *  tmux server, so another session's prompt can land in it before the paste. */
+ *  asks for it. The unnamed buffer is shared by the whole tmux server, so
+ *  another session's prompt could land in it before the paste. The text goes in
+ *  through stdin, where it may start with a dash and be of any length. */
 export async function pasteText(sessionName: string, text: string): Promise<void> {
-  await execFile('tmux', ['set-buffer', '-b', `type-${sessionName}`, text])
+  const load = execFile('tmux', ['load-buffer', '-b', `type-${sessionName}`, '-'])
+  load.child.stdin!.end(text.replace(/\r\n?/g, '\n'))
+  await load
   await execFile('tmux', ['paste-buffer', '-d', '-p', '-b', `type-${sessionName}`, '-t', sessionName])
 }
 

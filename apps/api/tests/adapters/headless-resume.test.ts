@@ -4,8 +4,6 @@ vi.mock('../../src/adapters/tmux.js', () => ({
   newSession: vi.fn().mockResolvedValue(undefined),
   sendKeys: vi.fn().mockResolvedValue(undefined),
   capturePane: vi.fn().mockResolvedValue('❯'),
-  setBuffer: vi.fn().mockResolvedValue(undefined),
-  pasteBuffer: vi.fn().mockResolvedValue(undefined),
   killSession: vi.fn().mockResolvedValue(undefined),
 }))
 
