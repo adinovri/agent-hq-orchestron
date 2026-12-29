@@ -6,6 +6,7 @@ vi.mock('../src/adapters/tmux.js', () => ({
   sendKeys: vi.fn().mockResolvedValue(undefined),
   capturePane: vi.fn().mockResolvedValue('❯'),
   typeText: vi.fn().mockResolvedValue(undefined),
+  backspace: vi.fn().mockResolvedValue(undefined),
   killSession: vi.fn().mockResolvedValue(undefined),
 }))
 
@@ -80,7 +81,8 @@ describe('claudeAdapter — tmux delegation', () => {
     const start = Date.now()
     await claudeAdapter.sendPrompt(handle, 'first line\n\nthe last line, wrapped by a narrow pane\n')
     expect(Date.now() - start).toBeLessThan(2_000)
-    expect(pane).toHaveBeenCalledTimes(2)
+    // The last look is to see that Claude has taken it.
+    expect(pane).toHaveBeenCalledTimes(3)
     expect(tmuxMock.sendKeys).toHaveBeenCalledTimes(1)
   })
 
@@ -133,13 +135,15 @@ describe('claudeAdapter — tmux delegation', () => {
   })
 
   describe('interrupt', () => {
-    const line = (text: string) => `${rule.slice(8)} report ─\n❯ ${text}\n${rule}\n  custom line`
-    /** A pane that shows `then` after the first Esc, and an empty line after two more. */
-    function pane(first: string, then: string) {
-      let presses = 0
-      capture.mockImplementation(async () => (presses === 0 ? first : presses < 3 ? then : line('')))
-      vi.mocked(tmuxMock.sendKeys).mockImplementation(async () => { presses += 1 })
-      return () => presses
+    const line = (text: string, above = '') => `${above}\n${rule.slice(8)} report ─\n❯ ${text}\n${rule}\n  custom line`
+    const hint = line('Press up to edit queued messages')
+    let presses: string[]
+    /** A pane that shows `first`, `then` after an Esc, and `last` after one more key. */
+    function pane(first: string, then: string, last = line(''), keys = 1) {
+      presses = []
+      capture.mockImplementation(async () => (presses.length === 0 ? first : presses.length <= keys ? then : last))
+      vi.mocked(tmuxMock.sendKeys).mockImplementation(async (_, key) => { presses.push(key) })
+      vi.mocked(tmuxMock.backspace).mockImplementation(async (_, n) => { presses.push(`${n} back`) })
     }
 
     it.each([
@@ -149,24 +153,55 @@ describe('claudeAdapter — tmux delegation', () => {
       ['one that does not fit', 'a\nb\nc', `─── ↑ 1 more ${rule}\n  b\n  c\n${rule}\n  custom line`],
       ['one that a low pane cuts off', 'a\nb\nc', `${rule}\n● ok\n─── ↑ 1 more ${rule}\n  b`],
     ])('clears the line when Claude puts back %s', async (_, prompt, putBack) => {
-      const presses = pane(line('Press up to edit queued messages'), putBack)
-      await claudeAdapter.interrupt(at, prompt)
-      expect(presses()).toBe(3)
+      pane(hint, putBack, line(''), 2)
+      await claudeAdapter.interrupt(at, prompt, false)
+      expect(presses).toEqual(['Escape', 'Escape', 'Escape'])
+    })
+
+    it('knows a prompt that is not in the transcript yet', async () => {
+      capture.mockResolvedValue(line('slow one'))
+      await claudeAdapter.sendPrompt(at, 'slow one')
+      pane(line(''), line('slow one'), line(''), 2)
+      await claudeAdapter.interrupt(at, 'an older one', false)
+      expect(presses).toEqual(['Escape', 'Escape', 'Escape'])
+    }, 10_000)
+
+    it('takes only the prompt off when there is something before it', async () => {
+      pane(line('my draft'), line('my draft\n  slow one'), line('my draft'))
+      await claudeAdapter.interrupt(at, 'slow one', false)
+      expect(presses).toEqual(['Escape', '7 back'])
+    })
+
+    it('does not press Esc again when the next turn has begun', async () => {
+      pane(hint, line('slow one'))
+      await claudeAdapter.interrupt(at, 'slow one', true)
+      expect(presses).toEqual(['Escape', '7 back'])
     })
 
     it.each([
-      ['what someone was writing', line('slow'), line('slow')],
+      ['what someone was writing', line('slow'), line('slow', '∷ Interrupted · What now?')],
       ['what someone writes now', line(''), line('something else')],
-      ['an empty line', line(''), line('')],
+      ['an empty line', line('', '● ok'), line('', '∷ Interrupted · What now?')],
       ['a dialog', line(''), panes.cutOff],
+      ['a pane where nothing happens', line(''), line('')],
     ])('leaves %s alone', async (_, first, then) => {
-      const presses = pane(first, then)
-      await claudeAdapter.interrupt(at, 'slow one')
-      expect(presses()).toBe(1)
-    })
+      pane(first, then)
+      await claudeAdapter.interrupt(at, 'slow one', false)
+      expect(presses).toEqual(['Escape'])
+    }, 10_000)
+
+    it('waits for a Claude that is slow to react', async () => {
+      pane(line(''), line('slow one'), line(''), 2)
+      const later = Date.now() + 2_000
+      const shown = capture.getMockImplementation()!
+      capture.mockImplementation(async () => (Date.now() < later ? line('') : shown()))
+      await claudeAdapter.interrupt(at, 'slow one', false)
+      expect(presses).toEqual(['Escape', 'Escape', 'Escape'])
+    }, 10_000)
 
     afterEach(() => {
       vi.mocked(tmuxMock.sendKeys).mockReset().mockResolvedValue(undefined)
+      vi.mocked(tmuxMock.backspace).mockReset().mockResolvedValue(undefined)
       capture.mockReset().mockResolvedValue('❯')
     })
   })

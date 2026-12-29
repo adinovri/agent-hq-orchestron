@@ -2206,9 +2206,9 @@ export class SessionManager {
     const watcher = this.turnWatchers.get(uuid)
     const adapter = this.registry.get(session.agentType)
     try {
-      if (adapter?.interrupt && session.status === 'running' && !goesOn) {
+      if (adapter?.interrupt && session.status === 'running') {
         const { lines } = await readJsonlFrom(session.jsonlPath, 0).catch(() => ({ lines: [] }))
-        await adapter.interrupt(handle, lines.map(promptOf).filter((p) => p !== null).at(-1) ?? null)
+        await adapter.interrupt(handle, lines.map(promptOf).filter((p) => p !== null).at(-1) ?? null, goesOn)
       } else {
         const tmux = await import('../adapters/tmux.js')
         await tmux.sendKeys(handle.tmuxName, 'Escape')
@@ -2231,9 +2231,11 @@ export class SessionManager {
       }
       let nextStatus: SessionStatus = 'idle'
       if (resolveUseTmux(session.useTmux)) {
-        const { hasBg } = await this.probePaneDescendants(session.tmuxName, session.agentType)
+        // A hook of the turn may still be on its way out.
+        const { hasBg } = await this.probePaneDescendants(session.tmuxName, session.agentType, true)
         if (hasBg) nextStatus = 'busy'
       }
+      if (this.turnWatchers.has(uuid)) return session
       // The transcript may have told the watcher already.
       return this.transition(uuid, nextStatus)
         .catch(async () => await readJson<SessionMetadata | null>(this.sessionPath(uuid), null) ?? session)
