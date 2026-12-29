@@ -1,10 +1,12 @@
+import { execFile as execFileCb } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { promisify } from 'node:util'
 import Database from 'better-sqlite3'
 import { writeJson, readJson, listDir } from '@agent-hq-orchestron/file-store'
-import type { SessionMetadata, SessionStatus, SpawnConfig, ResumeConfig, TmuxHandle, HeadlessResult, RemoteStatus } from '@agent-hq-orchestron/shared'
+import type { AgentType, SessionMetadata, SessionStatus, SpawnConfig, ResumeConfig, TmuxHandle, HeadlessResult, RemoteStatus } from '@agent-hq-orchestron/shared'
 import {
   resolveUseTmux,
   applyHeadlessSwitch,
@@ -21,9 +23,12 @@ import {
   sessionNameLookupKeys,
 } from '@agent-hq-orchestron/shared'
 import { SessionNameInvalidError, SessionNameLedger, SessionNameTakenError } from './session-names.js'
+import { claudeCommands, listProcesses, unknownDescendants } from './background-commands.js'
 import { RemoteControlError, RemoteControlLauncher, wantedRemote, type RemoteControlConfig, type RemoteEvent } from './remote-control.js'
 import type { AdapterRegistry } from '../adapters/registry.js'
 import { TranscriptTailer } from '../streaming/transcript-tailer.js'
+
+const execFile = promisify(execFileCb)
 
 /** Poll SQLite thread_history for a new thread_id written after afterMs. */
 async function captureCodexThreadId(codexHome: string | undefined, afterMs: number, timeoutMs = 20_000): Promise<string> {
@@ -640,6 +645,9 @@ export interface SessionManagerConfig {
   /** How often (ms) a busy session's process tree is polled to check whether
    *  all background tasks have finished. Default 60 000 (1 min). */
   busyPollMs?: number
+  /** How long a process has to stay to count as a background command. Hooks
+   *  and the status line come and go. Default 3 s. */
+  busySettleMs?: number
   /** Maximum ms a session may remain in 'busy' state before it is force-
    *  transitioned to 'idle' (and then eligible for the normal idle sweeper).
    *  Guards against permanently-stuck busy sessions. Default 24 h. */
@@ -708,6 +716,7 @@ export class SessionManager {
   private readonly remoteReports = new Map<string, { tmuxName: string; at: number; remoteSessionId: string | null | undefined }>()
   private readonly remoteQuestions = new Map<string, { answer: Promise<string | null | undefined>; settle: (id: string | null | undefined) => void }>()
   private readonly busyPollMs: number
+  private readonly busySettleMs: number
   private readonly busyMaxAgeMs: number
   // Optional — needed only for the wake-up path (sleeping → spawning). Kept
   // optional so unit tests don't have to construct a ProjectRegistry.
@@ -742,6 +751,7 @@ export class SessionManager {
     // Default 15min. Explicit 0 in config disables the sweeper (opt-out).
     this.idleTimeoutMs = config.idleTimeoutMs ?? 15 * 60 * 1000
     this.busyPollMs = config.busyPollMs ?? 60_000
+    this.busySettleMs = config.busySettleMs ?? 3_000
     this.busyMaxAgeMs = config.busyMaxAgeMs ?? 24 * 60 * 60 * 1000
     this.sharedMemoryDir = config.sharedMemoryDir ?? ''
     this.sharedCodexMemoryDir = config.sharedCodexMemoryDir ?? ''
@@ -2109,7 +2119,7 @@ export class SessionManager {
       }
       let nextStatus: SessionStatus = 'idle'
       if (resolveUseTmux(session.useTmux)) {
-        const { hasBg } = await this.probePaneDescendants(session.tmuxName).catch(() => ({ hasBg: false, samples: [] as string[] }))
+        const { hasBg } = await this.probePaneDescendants(session.tmuxName, session.agentType)
         if (hasBg) nextStatus = 'busy'
       }
       const updated = await this.transition(uuid, nextStatus).catch(() => session)
@@ -2169,7 +2179,9 @@ export class SessionManager {
           // Only probe tmux sessions (headless has no pane to walk).
           const useTmux = resolveUseTmux(current.useTmux)
           if (useTmux) {
-            const { hasBg } = await this.probePaneDescendants(current.tmuxName).catch(() => ({ hasBg: false, samples: [] as string[] }))
+            const { hasBg } = await this.probePaneDescendants(current.tmuxName, current.agentType, true)
+            // The next prompt came in meanwhile, and has a watcher of its own.
+            if (this.turnWatchers.get(uuid) !== tailer) return
             next = hasBg ? 'busy' : 'idle'
           } else {
             next = 'idle'
@@ -2407,111 +2419,31 @@ export class SessionManager {
 
   // ── Busy-state process-tree probe ─────────────────────────────────────
 
-  /** Shell/session commands that are always present in a pane and are not
-   *  background tasks spawned by Claude. Processes whose `comm` matches any
-   *  of these are ignored during the probe. */
-  private static readonly PROC_WHITELIST = new Set([
-    'bash', 'zsh', 'sh', 'fish', 'tmux', 'claude', 'node',
-    'vim', 'vi', 'less', 'tail', 'man', 'nano',
-  ])
-
-  /** Comm substrings that mark a process as a Claude-managed companion
-   *  (MCP servers, in particular) and therefore not a user bg task. A
-   *  Claude TUI always has at least one of these as long as it has any
-   *  MCP server configured, so without this check every session with an
-   *  MCP connector gets stuck in `busy` forever. */
-  private static readonly PROC_COMPANION_SUBSTR = ['mcp']
-
-  /** Comm prefixes that are Node worker-thread renames spawned by the
-   *  Claude TUI itself (`node-MainThread`, `node-Watchdog`, ...). The bare
-   *  `node` executable name is already in PROC_WHITELIST; these renames
-   *  are the same process reporting a thread-tagged comm. */
-  private static readonly PROC_COMPANION_PREFIX = ['node-']
-
-  private static isIdleProcess(comm: string): boolean {
-    if (SessionManager.PROC_WHITELIST.has(comm)) return true
-    for (const needle of SessionManager.PROC_COMPANION_SUBSTR) {
-      if (comm.includes(needle)) return true
-    }
-    for (const prefix of SessionManager.PROC_COMPANION_PREFIX) {
-      if (comm.startsWith(prefix)) return true
-    }
-    return false
-  }
-
   /**
-   * Walk the process tree rooted at `rootPid` via `ps -eo pid,ppid,comm`
-   * and return whether any descendant has a `comm` not in the whitelist.
+   * Whether a pane has background commands running, and which.
+   *
+   * `settle` looks a second time and counts only what is still there: right
+   * after a turn, hooks and the status line are often at work too.
    *
    * Returns { hasBg: false, samples: [] } gracefully on any error (e.g.
    * tmux pane gone, ps unavailable).
    */
-  async probePaneDescendants(tmuxName: string): Promise<{ hasBg: boolean; samples: string[] }> {
-    const { exec } = await import('node:child_process')
-    const { promisify } = await import('node:util')
-    const execAsync = promisify(exec)
-
-    // Step 1: get the pane_pid from tmux.
-    let panePid: number
+  async probePaneDescendants(tmuxName: string, agentType: AgentType, settle = false): Promise<{ hasBg: boolean; samples: string[] }> {
     try {
-      const { stdout } = await execAsync(
-        `tmux list-panes -t ${tmuxName} -F '#{pane_pid}'`,
-        { timeout: 3000 },
-      )
-      const pid = parseInt(stdout.trim(), 10)
-      if (!pid || isNaN(pid)) return { hasBg: false, samples: [] }
-      panePid = pid
+      const { stdout } = await execFile('tmux', ['list-panes', '-t', tmuxName, '-F', '#{pane_pid}'], { timeout: 3_000 })
+      const panePid = parseInt(stdout.trim(), 10)
+      if (!panePid) return { hasBg: false, samples: [] }
+      const look = async () => (agentType === 'claude' ? claudeCommands : unknownDescendants)(await listProcesses(), panePid)
+      let found = await look()
+      if (settle && found.length > 0) {
+        await new Promise((resolve) => setTimeout(resolve, this.busySettleMs))
+        const still = new Set((await look()).map((p) => p.pid))
+        found = found.filter((p) => still.has(p.pid))
+      }
+      return { hasBg: found.length > 0, samples: found.slice(0, 10).map((p) => p.name) }
     } catch {
       return { hasBg: false, samples: [] }
     }
-
-    // Step 2: get all processes as pid/ppid/comm table.
-    let psLines: string[]
-    try {
-      const { stdout } = await execAsync('ps -eo pid,ppid,comm --no-headers', { timeout: 5000 })
-      psLines = stdout.trim().split('\n').filter(Boolean)
-    } catch {
-      return { hasBg: false, samples: [] }
-    }
-
-    // Build pid → { ppid, comm } map.
-    const procMap = new Map<number, { ppid: number; comm: string }>()
-    for (const line of psLines) {
-      const parts = line.trim().split(/\s+/)
-      const pid = parseInt(parts[0] ?? '', 10)
-      const ppid = parseInt(parts[1] ?? '', 10)
-      const comm = parts.slice(2).join(' ')
-      if (!isNaN(pid) && !isNaN(ppid)) {
-        procMap.set(pid, { ppid, comm })
-      }
-    }
-
-    // BFS from panePid to find all descendants.
-    const queue: number[] = [panePid]
-    const visited = new Set<number>([panePid])
-    const bgSamples: string[] = []
-
-    // Build child-map for efficient BFS.
-    const childrenOf = new Map<number, number[]>()
-    for (const [pid, { ppid }] of procMap) {
-      if (!childrenOf.has(ppid)) childrenOf.set(ppid, [])
-      childrenOf.get(ppid)!.push(pid)
-    }
-
-    while (queue.length > 0) {
-      const current = queue.shift()!
-      for (const child of childrenOf.get(current) ?? []) {
-        if (visited.has(child)) continue
-        visited.add(child)
-        queue.push(child)
-        const info = procMap.get(child)
-        if (info && !SessionManager.isIdleProcess(info.comm)) {
-          if (bgSamples.length < 10) bgSamples.push(info.comm)
-        }
-      }
-    }
-
-    return { hasBg: bgSamples.length > 0, samples: bgSamples }
   }
 
   // ── Busy poller (poll process tree while in 'busy' state) ─────────────
@@ -2549,7 +2481,10 @@ export class SessionManager {
       return
     }
 
-    const { hasBg, samples } = await this.probePaneDescendants(tmuxName)
+    const { hasBg, samples } = await this.probePaneDescendants(tmuxName, session.agentType, true)
+    // That can take a moment: a prompt may have come in.
+    const now = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
+    if (!now || !BUSY_STATES.includes(now.status)) return
     if (!hasBg) {
       console.info(
         `[session-manager] busyPoll ${uuid.slice(0, 8)}: process tree clean → idle`,
