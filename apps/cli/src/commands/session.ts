@@ -481,7 +481,7 @@ export function registerSession(program: Command): void {
         // A launch that died says why on the record.
         const { failureReason } = await apiRequest<SessionMetadata>(opts, `/api/sessions/${s.id}`)
         const why: Partial<Record<RemoteStatus['state'], string>> = {
-          pending: 'it is in the middle of a turn, or waiting for an answer. Remote Control comes on when that ends',
+          pending: 'it is in the middle of a turn, has commands running in the background, or is waiting for an answer. Remote Control comes on when that ends',
           failed: 'Claude could not connect. Open the session to see its message',
           'not-running': failureReason ?? 'it is not running',
         }
