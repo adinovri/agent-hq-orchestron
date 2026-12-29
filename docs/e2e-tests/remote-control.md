@@ -71,6 +71,8 @@ being respected.
 - Step 1 is refused: it was switched off.
 - Step 2 reports `connected`, without restarting a session that already is.
 - Step 3 opens the same conversation again and reports `connected`.
+- Steps 2 and 3 give the `remoteSessionId` before any prompt, also with a custom
+  status line that leaves no room for Claude's own indicator.
 
 ---
 

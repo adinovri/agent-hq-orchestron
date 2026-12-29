@@ -11,9 +11,9 @@ import type { AddressInfo } from 'node:net'
 const script = path.resolve(import.meta.dirname, '../src/remote-hook.ts')
 const tsx = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href
 
-function run(config: string, env: Record<string, string> = {}): Promise<{ code: number | null; output: string }> {
+function run(config: string, env: Record<string, string> = {}, event = 'prompt'): Promise<{ code: number | null; output: string }> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ['--import', tsx, script, config, 'prompt'], { env: { PATH: process.env['PATH'], ...env } })
+    const child = spawn(process.execPath, ['--import', tsx, script, config, event], { env: { PATH: process.env['PATH'], ...env } })
     let output = ''
     child.stdout.on('data', (d) => { output += d })
     child.stderr.on('data', (d) => { output += d })
@@ -37,6 +37,12 @@ describe('remote-hook', () => {
     server.close()
     expect(code).toBe(0)
     expect(seen).toEqual([{ url: '/api/sessions/s1/remote-event', auth: 'Bearer tok', body: { event: 'prompt', remoteSessionId: 'session_abc' } }])
+  })
+
+  it('names the file to watch at the start of a session, without the API', async () => {
+    fs.writeFileSync(file, JSON.stringify({ apiUrl: 'http://127.0.0.1:1', sessionId: 's1', askPath: '/data/s1.ask' }))
+    const { output } = await run(file, {}, 'watch')
+    expect(JSON.parse(output)).toEqual({ hookSpecificOutput: { hookEventName: 'SessionStart', watchPaths: ['/data/s1.ask'] } })
   })
 
   it('stays silent when the API is down', async () => {
