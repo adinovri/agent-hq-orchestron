@@ -36,8 +36,8 @@ Spec: [USAGE.md § Session names](../USAGE.md#session-names)
 - The page's title is `report-<RUN>`: the space became a dash.
 - The card has the same title, above the status pill.
 - The details panel's Identity group starts with a `name` row.
-- A session without a name has no title line in either place, and looks as it
-  did before.
+- A session without a name has no title on its card. Its page shows **Add a
+  name** in that place.
 
 **📷 Screenshot**: `name-01-list.png` — a named and an unnamed card together.
 `name-01-page.png` — the page header.
@@ -135,3 +135,36 @@ Spec: [USAGE.md § Session names](../USAGE.md#session-names)
 - Both lookups find it.
 
 **Cleanup**: Kill, Delete record, remove `instanceLabel`, restart the API.
+
+---
+
+### NAME-07 — Rename from the page
+
+**Covers**: the pencil, the button for unnamed sessions, and every refusal
+saying why.
+
+**Steps**
+
+1. On the page of a named session at `idle`, click the pencil next to the
+   title. Type `page <RUN>` and press Enter.
+2. Open the dialog again and look at **Save** before typing anything.
+3. Type a name another session has or had, Save. Then type `1abc`, Save.
+4. Ask for something that takes a minute, and rename while it runs.
+5. On a session without a name, click **Add a name** and give it one.
+6. Attach to a session, type some text into Claude's input box without sending
+   it, and rename the session from the page.
+
+**Expect**
+
+- Step 1: the dialog closes and the title is `page-<RUN>`, on the card too.
+- Step 2: the present name is filled in and **Save** is greyed out.
+- Steps 3 and 4: the dialog stays open with what you typed and the server's
+  reason: already used, invalid, or running. The title does not change.
+- Step 5: the name becomes the title. If the server allows Remote Control, its
+  button is no longer greyed out.
+- Step 6: the title changes, and a notice says that Claude shows the old name
+  until the next reopen. Your text is still in the box.
+
+**📷 Screenshot**: `name-07-dialog.png` — the dialog with a refusal.
+
+**Cleanup**: Kill, Delete record.

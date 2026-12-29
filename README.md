@@ -24,8 +24,9 @@ file-based storage) as a TypeScript + Node.js + Next.js web app.
   while the model is thinking. Each of those three actions opens a
   dialog with per-call model + effort override.
 - **Named sessions** — give a session a unique name when you create it, or
-  rename it later (`orchestron session rename`), and use that name anywhere
-  the CLI or API takes a session id: `orchestron session reopen tax-report`.
+  rename it later (the pencil next to its title in the dashboard, or
+  `orchestron session rename`), and use that name anywhere the CLI or API
+  takes a session id: `orchestron session reopen tax-report`.
   A name belongs to its session for good — archiving, renaming or deleting
   the session never frees it for another one. The Claude session inside gets
   the same name, so it is also what you see in the prompt box, the terminal
@@ -33,9 +34,9 @@ file-based storage) as a TypeScript + Node.js + Next.js web app.
   the session, in the list and on its own page, and you can search for it. See
   [Session names](docs/USAGE.md#session-names).
 - **Remote Control (opt-in)** — a switch per named Claude session, with its
-  button right beside keep-awake. On, you can talk to that session directly from claude.ai or the
-  Claude app, and from your other Claude sessions; off, it only listens to
-  Orchestron. `orchestron session connect tax-report` opens a session and
+  button right beside keep-awake. On, you can talk to that session directly
+  from claude.ai or the Claude app, and from your other Claude sessions; off,
+  it only listens to Orchestron. `orchestron session connect tax-report` opens a session and
   waits until it is reachable. Off for the whole instance until you set
   `"enableRemoteControl": true`. A small
   [skill](skills/orchestron-sessions/SKILL.md) teaches a Claude Code session on

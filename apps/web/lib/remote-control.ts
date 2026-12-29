@@ -27,7 +27,7 @@ export function remoteSwitch(session: RemoteSession, enabled: boolean): RemoteSw
     on: session.remoteControl === true,
     blocked: session.name
       ? null
-      : 'Remote Control needs a session name. Give it one with: orchestron session rename <id> <name>',
+      : 'Remote Control needs a session name. Use “Add a name” on this page first',
   }
 }
 

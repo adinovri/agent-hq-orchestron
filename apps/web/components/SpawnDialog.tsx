@@ -5,9 +5,10 @@ import { Button } from '@/components/ui/button'
 import { apiFetch, fetchJson } from '@/lib/fetcher'
 import { X, Paperclip, FileText, Image as ImageIcon, FileCode, File as FileIcon } from 'lucide-react'
 import { modelsFor, effortsFor } from '@/lib/models'
-import { useHeadlessEnabled, useHealthDetail, useRemoteControlEnabled } from '@/lib/server-config'
+import { useHeadlessEnabled, useRemoteControlEnabled } from '@/lib/server-config'
 import { throwIfNotOk } from '@/lib/api-error'
 import { noticeIfCoerced } from '@/lib/notice'
+import { SessionNameField } from '@/components/SessionNameField'
 import { ProjectInfoPanel } from '@/components/ProjectInfoPanel'
 import { projectFieldDefaults, defaultRowLabel, type ProjectFormOption } from '@/lib/project-info'
 import { useDialogDismiss } from '@/lib/use-dialog-dismiss'
@@ -84,7 +85,6 @@ export function SpawnDialog({ open, onClose, projects, templates, onSpawned }: P
   const [keepAwake, setKeepAwake] = useState(false)
   const [name, setName] = useState('')
   const [remoteControl, setRemoteControl] = useState(false)
-  const instanceLabel = useHealthDetail().data?.instanceLabel
   const remoteEnabled = useRemoteControlEnabled()
   const headlessEnabled = useHeadlessEnabled()
   const projectDefaultUseTmux = defaults.useTmux
@@ -299,26 +299,7 @@ export function SpawnDialog({ open, onClose, projects, templates, onSpawned }: P
             <ProjectInfoPanel project={currentProject} className="mt-2" />
           </div>
 
-          {/* Name. The server has the rules and says which one was broken;
-              the hint covers the two that change what was typed. */}
-          <div>
-            <label htmlFor={`${uid}-name`} className="text-sm font-medium block mb-1 text-zinc-700 dark:text-zinc-300">Name (optional)</label>
-            <input
-              id={`${uid}-name`}
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="tax-report"
-              maxLength={48}
-              autoComplete="off"
-              spellCheck={false}
-              className="w-full h-9 px-3 rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-400"
-            />
-            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1 leading-snug">
-              Unique for good: no other session can have it later. Spaces become dashes
-              {instanceLabel && <>, and <span className="font-mono">{instanceLabel}-</span> goes in front</>}.
-            </p>
-          </div>
+          <SessionNameField label="Name (optional)" value={name} onChange={setName} />
 
           {/* Template (only if any exist) */}
           {templates.length > 0 && (
