@@ -5,8 +5,6 @@ vi.mock('../src/adapters/tmux.js', () => ({
   newSession: vi.fn().mockResolvedValue(undefined),
   sendKeys: vi.fn().mockResolvedValue(undefined),
   capturePane: vi.fn().mockResolvedValue('❯'),
-  setBuffer: vi.fn().mockResolvedValue(undefined),
-  pasteBuffer: vi.fn().mockResolvedValue(undefined),
   typeText: vi.fn().mockResolvedValue(undefined),
   killSession: vi.fn().mockResolvedValue(undefined),
 }))
@@ -84,6 +82,16 @@ describe('claudeAdapter — tmux delegation', () => {
     expect(Date.now() - start).toBeLessThan(2_000)
     expect(pane).toHaveBeenCalledTimes(2)
     expect(tmuxMock.sendKeys).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['  Prompt cache (main): 1 request\n  ←/→ to switch · esc to close', true],
+    ['  ↓ to navigate · ↑ to switch tabs · esc to go back', true],
+    ['❯ what does "esc to close" do?\n  ⏵⏵ bypass permissions on (shift+tab to cycle)', false],
+    ['* Compacting…\n❯\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt', false],
+  ])('dialogOpen sees a dialog and nothing else: %j', async (pane, open) => {
+    ;(tmuxMock.capturePane as ReturnType<typeof vi.fn>).mockResolvedValueOnce(pane)
+    expect(await claudeAdapter.dialogOpen({ tmuxName: 't', claudeUuid: 'a', jsonlPath: '' })).toBe(open)
   })
 
   it('kill calls killSession', async () => {

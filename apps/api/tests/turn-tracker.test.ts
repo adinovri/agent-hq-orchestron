@@ -1,0 +1,67 @@
+import { describe, expect, it } from 'vitest'
+import { TurnTracker } from '../src/domain/turn-tracker.js'
+
+// Lines as Claude Code 2.1.358 writes them, cut to what matters.
+const prompt = { type: 'user', promptSource: 'typed', message: { content: 'hello' } }
+const answer = { type: 'assistant', message: { content: [{ type: 'text', text: 'ok' }] } }
+const end = { type: 'system', subtype: 'turn_duration', isMeta: false }
+const context = [
+  { type: 'system', subtype: 'local_command', content: '<command-name>/context</command-name>\n<command-message>context</command-message>' },
+  { type: 'system', subtype: 'local_command', content: '<local-command-stdout>Context usage</local-command-stdout>' },
+  { type: 'user', isMeta: true, message: { content: '## Context Usage' } },
+]
+const model = [
+  { type: 'user', isMeta: true, message: { content: '<local-command-caveat>The command below was run directly' } },
+  { type: 'user', message: { content: '<command-name>/model</command-name>\n<command-message>model</command-message>' } },
+  { type: 'user', message: { content: '<local-command-stdout>Set model to x</local-command-stdout>' } },
+]
+const skill = [
+  { type: 'user', message: { content: '<command-message>hello</command-message>\n<command-name>/hello</command-name>' } },
+  { type: 'user', isMeta: true, message: { content: [{ type: 'text', text: 'Base directory for this skill: /x' }] } },
+]
+
+const run = (lines: unknown[], open = false) => {
+  const turn = new TurnTracker(open)
+  return lines.map((l) => turn.feed(l)).filter(Boolean)
+}
+
+describe('TurnTracker', () => {
+  it('ends a turn with turn_duration', () => {
+    expect(run([prompt, answer, end])).toEqual(['turn'])
+  })
+
+  it.each([['/context', context], ['/model', model]])('ends %s, which has no turn, with its output', (_, lines) => {
+    expect(run(lines)).toEqual(['command'])
+  })
+
+  it('ends a command that does not exist', () => {
+    expect(run([{ type: 'system', subtype: 'informational', content: 'Unknown command: /nope' }])).toEqual(['command'])
+    expect(run([{ type: 'system', subtype: 'informational', content: 'Something else' }])).toEqual([])
+  })
+
+  it('ends /compact with its output, not with the summary above it', () => {
+    const summary = { type: 'user', isCompactSummary: true, message: { content: 'This session is being continued' } }
+    expect(run([{ type: 'system', subtype: 'compact_boundary' }, summary, ...model])).toEqual(['command'])
+  })
+
+  it('waits for the turn a skill starts', () => {
+    expect(run(skill)).toEqual([])
+    expect(run([...skill, answer, end])).toEqual(['turn'])
+  })
+
+  it.each([['prompt', prompt], ['skill', skill[0]]])('lets a command in the middle of a turn pass (%s)', (_, start) => {
+    expect(run([start, ...context, ...model, answer, ...context, end])).toEqual(['turn'])
+  })
+
+  it('does so too when it joins halfway', () => {
+    expect(run([...context, end], true)).toEqual(['turn'])
+  })
+
+  it('takes a command after a turn as over again', () => {
+    expect(run([prompt, answer, end, ...context])).toEqual(['turn', 'command'])
+  })
+
+  it('survives lines it does not know', () => {
+    expect(run([null, 3, {}, { type: 'user' }, { type: 'system' }, { type: 'mode' }])).toEqual([])
+  })
+})
