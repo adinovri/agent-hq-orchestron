@@ -7,9 +7,11 @@ import { Button } from '@/components/ui/button'
 import { StatusPill } from '@/components/StatusPill'
 import { formatRelative, formatDuration } from '@/lib/time'
 import { isActive } from '@/lib/status'
-import { useHeadlessBadgeVisible, useIdleTimeoutMs } from '@/lib/server-config'
+import { useHeadlessBadgeVisible, useIdleTimeoutMs, useRemoteControlEnabled } from '@/lib/server-config'
+import { remoteSwitch } from '@/lib/remote-control'
 import { useIdleChip } from '@/lib/use-idle-chip'
-import { Sparkles, Terminal, Bot, X, GitBranch, Zap, Lock, Unlock } from 'lucide-react'
+import { Sparkles, Terminal, Bot, X, GitBranch, Zap, Lock, Unlock, Radio } from 'lucide-react'
+import { RemoteControlButton } from '@/components/RemoteControlButton'
 import { implicitDefaultModel, implicitDefaultEffort } from '@/lib/models'
 import { apiFetch } from '@/lib/fetcher'
 
@@ -24,8 +26,9 @@ interface Props {
    *  card so the list-level tree is visible. Computed by the caller from
    *  the full session list. */
   descendantCount?: number
-  /** 8-char id slice of parent (matches the id-chip convention on
-   *  every card) — surfaced as a `⑃ parent: <id>` chip on child cards. */
+  /** The parent's name, or its 8-char id slice (matches the id-chip
+   *  convention on every card) — surfaced as a `⑃ parent: <…>` chip on
+   *  child cards. */
   parentLabel?: string
   /** Hover-title override for the parent chip. When set, shows the
    *  parent's prompt preview on hover for context. */
@@ -71,6 +74,7 @@ export function SessionCard({ session, onKill, killing, projectName, projectDefa
   // Hidden on terminal sessions while the global headless switch is off —
   // see useHeadlessBadgeVisible for why a *running* one keeps it.
   const showHeadlessBadge = useHeadlessBadgeVisible(session.useTmux, session.status)
+  const remote = remoteSwitch(session, useRemoteControlEnabled())
   const idleTimeoutMs = useIdleTimeoutMs()
   // Ticks on its own clock — see useIdleChip. `null` when the session is in
   // no state the chip belongs on, which also leaves the interval unarmed.
@@ -99,6 +103,9 @@ export function SessionCard({ session, onKill, killing, projectName, projectDefa
         </div>
 
         <div className="flex-1 min-w-0">
+          {session.name && (
+            <h3 className="mb-1 text-sm font-semibold text-zinc-900 dark:text-zinc-100 break-words">{session.name}</h3>
+          )}
           <div className="flex items-center gap-2 flex-wrap">
             <StatusPill status={session.status} />
             {projectName && (
@@ -190,6 +197,15 @@ export function SessionCard({ session, onKill, killing, projectName, projectDefa
                 keep-awake
               </span>
             )}
+            {remote.show && remote.on && (
+              <span
+                className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded font-mono bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300"
+                title="Remote Control is on: claude.ai, the Claude app and your other Claude sessions can prompt this session"
+              >
+                <Radio className="w-3 h-3" />
+                remote
+              </span>
+            )}
             <span
               className="text-xs text-zinc-400 dark:text-zinc-500 font-mono"
               title={`orchestron session id: ${session.id}`}
@@ -242,6 +258,7 @@ export function SessionCard({ session, onKill, killing, projectName, projectDefa
               {keepAwake ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
             </Button>
           )}
+          <RemoteControlButton session={session} hideWhenBlocked />
           {active && (
             <Button
               variant="ghost"

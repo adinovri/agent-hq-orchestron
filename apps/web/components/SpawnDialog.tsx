@@ -5,7 +5,8 @@ import { Button } from '@/components/ui/button'
 import { apiFetch, fetchJson } from '@/lib/fetcher'
 import { X, Paperclip, FileText, Image as ImageIcon, FileCode, File as FileIcon } from 'lucide-react'
 import { modelsFor, effortsFor } from '@/lib/models'
-import { useHeadlessEnabled } from '@/lib/server-config'
+import { useHeadlessEnabled, useHealthDetail, useRemoteControlEnabled } from '@/lib/server-config'
+import { throwIfNotOk } from '@/lib/api-error'
 import { noticeIfCoerced } from '@/lib/notice'
 import { ProjectInfoPanel } from '@/components/ProjectInfoPanel'
 import { projectFieldDefaults, defaultRowLabel, type ProjectFormOption } from '@/lib/project-info'
@@ -81,6 +82,10 @@ export function SpawnDialog({ open, onClose, projects, templates, onSpawned }: P
   // `?? true`: a project with no stored preference means tmux.
   const [useTmuxOverride, setUseTmuxOverride] = useState<boolean | null>(null)
   const [keepAwake, setKeepAwake] = useState(false)
+  const [name, setName] = useState('')
+  const [remoteControl, setRemoteControl] = useState(false)
+  const instanceLabel = useHealthDetail().data?.instanceLabel
+  const remoteEnabled = useRemoteControlEnabled()
   const headlessEnabled = useHeadlessEnabled()
   const projectDefaultUseTmux = defaults.useTmux
   // With the global switch off, tmux is the only reachable value — force it
@@ -88,6 +93,10 @@ export function SpawnDialog({ open, onClose, projects, templates, onSpawned }: P
   // checkbox is hidden in that state, so this only feeds the helper text
   // and (via the payload below) what gets submitted.
   const useTmux = headlessEnabled ? (useTmuxOverride ?? projectDefaultUseTmux) : true
+  // Offered where the server would accept it. Without a name it is shown but
+  // can't be ticked, and what was ticked before the name went is not sent.
+  const remoteOffered = remoteEnabled && useTmux && (selectedAgentType ?? 'claude') === 'claude'
+  const wantsRemote = remoteOffered && remoteControl && name.trim() !== ''
   const [vars, setVars] = useState<Record<string, string>>({})
   const [attachments, setAttachments] = useState<AttachedFile[]>([])
   const [dragOver, setDragOver] = useState(false)
@@ -198,6 +207,8 @@ export function SpawnDialog({ open, onClose, projects, templates, onSpawned }: P
           ? undefined
           : useTmux,
         keepAwake: keepAwake || undefined,
+        name: name.trim() || undefined,
+        remoteControl: wantsRemote || undefined,
       }
       let res: Response
       if (attachments.length > 0) {
@@ -213,7 +224,7 @@ export function SpawnDialog({ open, onClose, projects, templates, onSpawned }: P
           body: JSON.stringify(payload),
         })
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`)
+      await throwIfNotOk(res)
       // The whole record comes back on `201`, id included. Parsing failure is
       // not a failed spawn: the session exists either way, so the body is
       // handed on as-is and the caller decides what it can do with it.
@@ -228,6 +239,8 @@ export function SpawnDialog({ open, onClose, projects, templates, onSpawned }: P
       setModel('')
       setEffort('')
       setUseTmuxOverride(null)
+      setName('')
+      setRemoteControl(false)
       onSpawned(created)
       onClose()
     } catch (err) {
@@ -284,6 +297,27 @@ export function SpawnDialog({ open, onClose, projects, templates, onSpawned }: P
               </select>
             )}
             <ProjectInfoPanel project={currentProject} className="mt-2" />
+          </div>
+
+          {/* Name. The server has the rules and says which one was broken;
+              the hint covers the two that change what was typed. */}
+          <div>
+            <label htmlFor={`${uid}-name`} className="text-sm font-medium block mb-1 text-zinc-700 dark:text-zinc-300">Name (optional)</label>
+            <input
+              id={`${uid}-name`}
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="tax-report"
+              maxLength={48}
+              autoComplete="off"
+              spellCheck={false}
+              className="w-full h-9 px-3 rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-400"
+            />
+            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1 leading-snug">
+              Unique for good: no other session can have it later. Spaces become dashes
+              {instanceLabel && <>, and <span className="font-mono">{instanceLabel}-</span> goes in front</>}.
+            </p>
           </div>
 
           {/* Template (only if any exist) */}
@@ -415,6 +449,29 @@ export function SpawnDialog({ open, onClose, projects, templates, onSpawned }: P
               </span>
             </label>
           </div>
+
+          {/* Remote Control. Hidden while the server has it turned off. */}
+          {remoteOffered && (
+            <div>
+              <label className={`flex items-start gap-2 ${name.trim() ? 'cursor-pointer' : 'cursor-default opacity-70'}`}>
+                <input
+                  type="checkbox"
+                  checked={wantsRemote}
+                  disabled={!name.trim()}
+                  onChange={(e) => setRemoteControl(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded border-zinc-300 dark:border-zinc-700 accent-blue-600"
+                />
+                <span>
+                  <span className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Remote Control</span>
+                  <span className="block text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug">
+                    {name.trim()
+                      ? 'Lets claude.ai, the Claude app and your other Claude sessions prompt this one, and keeps it awake.'
+                      : 'Needs a name.'}
+                  </span>
+                </span>
+              </label>
+            </div>
+          )}
 
           {/* Attachments */}
           <div

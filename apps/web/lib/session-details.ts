@@ -100,6 +100,14 @@ export function buildSessionDetailSections(input: SessionDetailInput): DetailSec
   const { session, projectName, projectPath, effectiveModel, effectiveEffort, modelHint, effortHint } = input
 
   const identity: DetailRow[] = [
+    ...(session.name ? [{
+      label: 'name',
+      value: session.name,
+      mono: true,
+      copy: session.name,
+      copyLabel: 'session name',
+      title: 'Works anywhere the CLI and the API take a session id',
+    }] : []),
     {
       label: 'session id',
       value: session.id,

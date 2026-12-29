@@ -4,6 +4,7 @@ import { SessionMetadata } from '@agent-hq-orchestron/shared'
 import { SessionCard } from './SessionCard'
 import { Folder, ChevronDown, ChevronRight } from 'lucide-react'
 import { useMemo, useSyncExternalStore } from 'react'
+import { parentTooltip, sessionLabel } from '@/lib/session-title'
 import { subscribeLocalPref, notifyLocalPrefChange } from '@/lib/local-pref'
 
 /** Derive the parent→children map + a short human label per parent from
@@ -11,8 +12,8 @@ import { subscribeLocalPref, notifyLocalPrefChange } from '@/lib/local-pref'
  *  (`⑃ N` on parents, `⑃ parent: <id>` on children) without hitting
  *  the delegation endpoint per card.
  *
- *  Parent label is the 8-char id slice — matches the id chip already
- *  shown on each card, so users can cross-reference by eye. The
+ *  Parent label is its name, or the 8-char id slice — both are shown on
+ *  the parent's own card, so users can cross-reference by eye. The
  *  parent's prompt preview surfaces on hover via SessionCard's
  *  `parentTitle`. */
 function buildDelegationMaps(sessions: SessionMetadata[]): {
@@ -27,15 +28,9 @@ function buildDelegationMaps(sessions: SessionMetadata[]): {
   for (const s of sessions) {
     if (!s.parentSessionId) continue
     descendantCount.set(s.parentSessionId, (descendantCount.get(s.parentSessionId) ?? 0) + 1)
-    parentLabel.set(s.id, s.parentSessionId.slice(0, 8))
     const parent = byId.get(s.parentSessionId)
-    const promptPreview = (parent?.initialPrompt ?? '').trim().slice(0, 100)
-    parentTitle.set(
-      s.id,
-      promptPreview
-        ? `Child of parent session ${s.parentSessionId.slice(0, 8)} — "${promptPreview}${promptPreview.length >= 100 ? '…' : ''}"`
-        : `Child of parent session ${s.parentSessionId.slice(0, 8)}`,
-    )
+    parentLabel.set(s.id, sessionLabel(parent ?? { id: s.parentSessionId }))
+    parentTitle.set(s.id, parentTooltip(s.parentSessionId, parent))
   }
   return { descendantCount, parentLabel, parentTitle }
 }

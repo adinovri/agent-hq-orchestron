@@ -57,6 +57,8 @@ Read [`00-setup.md`](00-setup.md) first. The rest are independent.
 | [`session-lifecycle.md`](session-lifecycle.md) | Reopen / Fork / Respawn (with mode toggle), Archive, Kill, sleep + wake, Delete record |
 | [`headless-flow.md`](headless-flow.md) | Headless multi-turn, interrupt, input gating mid-turn, structured `inquiry` form, symbolic sleeping |
 | [`adopt-import.md`](adopt-import.md) | Adopt an outside session (5 validation layers), Import bundle, where *Use tmux* comes from |
+| [`session-names.md`](session-names.md) | Named sessions — spawn, title in list and page, search, uniqueness, rename, lookup from the CLI |
+| [`remote-control.md`](remote-control.md) | The Remote Control switch — button, spawn checkbox, `session connect`, waiting for a turn, reaching a session from claude.ai |
 | [`export-import.md`](export-import.md) | Bundle export formats, cross-host round-trip, UUID collision regeneration |
 | [`metadata-edit.md`](metadata-edit.md) | Pencil dialog — model / effort / *Use tmux*, and the mode+state gates on each |
 | [`schedule.md`](schedule.md) | Cron schedules, pinned model/effort/mode, Run now redirect, project read-only on edit, YAML export/import |

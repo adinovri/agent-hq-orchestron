@@ -152,7 +152,7 @@ showing its counts and chips.
 3. **Tag** — multi-select a tag.
 4. **Date range** — set a window that excludes some sessions.
 5. **Search** — type a fragment of a session's prompt, then a fragment
-   of its id.
+   of its id, then a fragment of its name.
 6. Combine status + project and confirm the intersection.
 7. Clear everything.
 
@@ -160,7 +160,8 @@ showing its counts and chips.
 
 - Status accepts more than one value and the list is their union.
 - The project dropdown shows **names, not uuids**.
-- Search matches on **both** prompt text and session id, fuzzily.
+- Search matches on name, prompt text and session id, fuzzily. In a name,
+  spaces, `-` and `_` are the same.
 - Combined filters intersect rather than replacing one another.
 - An empty result set renders a clear empty state, not a blank page.
 - Clearing restores the full list.

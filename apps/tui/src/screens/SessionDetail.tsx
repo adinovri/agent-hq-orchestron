@@ -214,6 +214,22 @@ export function SessionDetail({ session, config, onBack, onStatus, onDiagnostics
     }
   }, [busy, session.id, session.status, session.keepAwake, config, onStatus])
 
+  // The server says no where it can't be had (no name, turned off in the
+  // config, …), and its reason goes to the status bar.
+  const doToggleRemote = useCallback(async () => {
+    if (busy) return
+    const on = !session.remoteControl
+    setBusy(true)
+    try {
+      await apiPatch(`/api/sessions/${session.id}`, { remoteControl: on }, config)
+      onStatus(`Remote Control ${on ? 'on' : 'off'} for ${session.name ?? session.id.slice(0, 8)}`)
+    } catch (e) {
+      onStatus(String(e), true)
+    } finally {
+      setBusy(false)
+    }
+  }, [busy, session.id, session.name, session.remoteControl, config, onStatus])
+
   const doCopy = useCallback(async () => {
     const ok = await copyToClipboard(session.id)
     if (ok) {
@@ -281,9 +297,11 @@ export function SessionDetail({ session, config, onBack, onStatus, onDiagnostics
           onDelegation(session.id)
         } else if (input === 'l') {
           doToggleKeepAwake()
+        } else if (input === 'c') {
+          doToggleRemote()
         }
       },
-      [busy, modal, clipboardFallback, onBack, scrollDown, scrollUp, doLifecycle, doCopy, onDiagnostics, onDelegation, hasPendingAsk, onStatus, session.id, doToggleKeepAwake],
+      [busy, modal, clipboardFallback, onBack, scrollDown, scrollUp, doLifecycle, doCopy, onDiagnostics, onDelegation, hasPendingAsk, onStatus, session.id, doToggleKeepAwake, doToggleRemote],
     ),
   )
 
@@ -309,6 +327,7 @@ export function SessionDetail({ session, config, onBack, onStatus, onDiagnostics
     'y=copy-id',
     'M=edit-meta',
     'l=keep-awake',
+    'c=remote-control',
     'd=diag',
     'D=graph',
     'q=back',
@@ -318,7 +337,8 @@ export function SessionDetail({ session, config, onBack, onStatus, onDiagnostics
     <Box flexDirection="column">
       <Box borderStyle="single" paddingX={1} marginBottom={1} flexWrap="wrap">
         <Text bold>Session: </Text>
-        <Text color="cyan">{session.id.slice(0, 8)}</Text>
+        {session.name && <Text bold color="cyan">{session.name}  </Text>}
+        <Text color={session.name ? 'gray' : 'cyan'}>{session.id.slice(0, 8)}</Text>
         <Text color="gray">  {session.tmuxName}  </Text>
         <Text color={session.status === 'running' ? 'green' : session.status === 'needs_input' ? 'yellow' : 'gray'}>{session.status}</Text>
         {session.model && (
@@ -326,6 +346,9 @@ export function SessionDetail({ session, config, onBack, onStatus, onDiagnostics
         )}
         {session.keepAwake && (
           <Text color="cyan">  🔒</Text>
+        )}
+        {session.remoteControl && (
+          <Text color="green">  remote</Text>
         )}
         <Box flexGrow={1} />
       </Box>

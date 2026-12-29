@@ -29,10 +29,11 @@ file-based storage) as a TypeScript + Node.js + Next.js web app.
   A name belongs to its session for good — archiving, renaming or deleting
   the session never frees it for another one. The Claude session inside gets
   the same name, so it is also what you see in the prompt box, the terminal
-  title and `/resume`. See
+  title and `/resume`. In the dashboard and the TUI the name is the title of
+  the session, in the list and on its own page, and you can search for it. See
   [Session names](docs/USAGE.md#session-names).
-- **Remote Control (opt-in)** — a switch per named Claude session, like
-  keep-awake. On, you can talk to that session directly from claude.ai or the
+- **Remote Control (opt-in)** — a switch per named Claude session, with its
+  button right beside keep-awake. On, you can talk to that session directly from claude.ai or the
   Claude app, and from your other Claude sessions; off, it only listens to
   Orchestron. `orchestron session connect tax-report` opens a session and
   waits until it is reachable. Off for the whole instance until you set

@@ -48,7 +48,11 @@ function sortByActivity(a: SessionMetadata, b: SessionMetadata): number {
 function matchesFilter(s: SessionMetadata, q: string): boolean {
   if (!q) return true
   const lower = q.toLowerCase()
+  // Spaces, `-` and `_` are the same thing in a session name.
+  const plain = (text: string) => text.toLowerCase().replace(/[\s_-]+/g, '-')
   return (
+    plain(s.name ?? '').includes(plain(q)) ||
+    s.id.startsWith(lower) ||
     s.tmuxName.toLowerCase().includes(lower) ||
     s.status.toLowerCase().includes(lower) ||
     s.projectId.toLowerCase().includes(lower) ||

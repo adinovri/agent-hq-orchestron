@@ -213,7 +213,8 @@ function App() {
 
       {screen === 'detail' && selectedSession && (
         <SessionDetail
-          session={selectedSession}
+          // The polled record, so that a switch flipped here shows its new state.
+          session={sessions.find((s) => s.id === selectedSession.id) ?? selectedSession}
           config={config}
           onBack={onBack}
           onStatus={onStatus}
