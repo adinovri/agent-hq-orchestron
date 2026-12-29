@@ -369,6 +369,16 @@ describe('a command without a turn', () => {
     await vi.waitFor(() => expect(readSession(id).status).toBe('needs_input'), 3_000)
   })
 
+  it('goes to idle when someone closes that dialog in the terminal', async () => {
+    const id = 'dddddddd-2222-0000-0000-000000000006'
+    let open = true
+    const { mgr } = setup(id, () => {}, { dialogOpen: async () => open })
+    await mgr.sendInput(id, '/cost')
+    await vi.waitFor(() => expect(readSession(id).status).toBe('needs_input'), 3_000)
+    open = false
+    await vi.waitFor(() => expect(readSession(id).status).toBe('idle'), 4_000)
+  }, 10_000)
+
   it('leaves a skill alone when that asks something in the middle of its turn', async () => {
     const id = 'dddddddd-2222-0000-0000-000000000005'
     const { mgr } = setup(id, (_, file) => fs.appendFileSync(file, typed('<command-message>x</command-message>')), { dialogOpen: async () => true })
@@ -376,4 +386,46 @@ describe('a command without a turn', () => {
     await settled()
     expect(readSession(id).status).toBe('running')
   }, 10_000)
+})
+
+// ── a dialog in the way of the next prompt ───────────────────────────────────
+
+describe('sending while a dialog is open', () => {
+  function setup(id: string, status: 'needs_input' | 'running', closes: boolean, transcript = '') {
+    const jsonlPath = path.join(tmpDir, 'dialog.jsonl')
+    fs.writeFileSync(jsonlPath, transcript)
+    let open = true
+    const closeDialog = vi.fn(async () => { if (closes) open = false; return closes })
+    const adapter = { ...makeAdapter(), dialogOpen: async () => open, closeDialog }
+    seedSession(id, { status, jsonlPath, idleSince: null })
+    return { mgr: makeManager(adapter as ReturnType<typeof makeAdapter>), adapter, closeDialog, jsonlPath }
+  }
+
+  it('closes it first, and its last words do not end the turn', async () => {
+    const id = 'dddddddd-3333-0000-0000-000000000001'
+    const { mgr, adapter, jsonlPath } = setup(id, 'needs_input', true)
+    await mgr.sendInput(id, 'go')
+    expect(adapter.sendPrompt).toHaveBeenCalledTimes(1)
+    fs.appendFileSync(jsonlPath, '{"type":"system","subtype":"local_command","content":"<local-command-stdout>Closed</local-command-stdout>"}\n')
+    await new Promise((r) => setTimeout(r, 300))
+    expect(readSession(id).status).toBe('running')
+    fs.appendFileSync(jsonlPath, '{"type":"system","subtype":"turn_duration"}\n')
+    await vi.waitFor(() => expect(readSession(id).status).toBe('idle'), 3_000)
+  })
+
+  it('refuses when it does not close', async () => {
+    const id = 'dddddddd-3333-0000-0000-000000000002'
+    const { mgr, adapter } = setup(id, 'needs_input', false)
+    await expect(mgr.sendInput(id, 'go')).rejects.toThrow('Cannot send input')
+    expect(adapter.sendPrompt).not.toHaveBeenCalled()
+    expect(readSession(id).status).toBe('needs_input')
+  })
+
+  it('never closes one in the middle of a turn', async () => {
+    const id = 'dddddddd-3333-0000-0000-000000000003'
+    const { mgr, adapter, closeDialog } = setup(id, 'running', true)
+    await expect(mgr.sendInput(id, 'go')).rejects.toThrow('middle of a turn')
+    expect(closeDialog).not.toHaveBeenCalled()
+    expect(adapter.sendPrompt).not.toHaveBeenCalled()
+  })
 })
