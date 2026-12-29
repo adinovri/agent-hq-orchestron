@@ -595,14 +595,18 @@ export class CodexAdapter implements AgentAdapter {
     // submit — retry. Successful submit moves the text above the input row
     // (into the transcript) and clears/replaces the input row with either
     // `Ask Codex to do anything` or a thinking indicator.
-    await tmux.setBuffer(handle.tmuxName, prompt)
-    await tmux.pasteBuffer(handle.tmuxName)
+    //
+    // Bracketed, so that Codex knows the line breaks for what they are. Without
+    // the brackets it has to tell a paste from typing by its speed, and takes
+    // each Enter for a submit when it gets that wrong.
+    await tmux.pasteText(handle.tmuxName, prompt)
 
-    const marker = prompt.trim().slice(0, 40)
+    // The input row shows the first line, or a placeholder for a long paste.
+    const marker = prompt.trim().split(/\r?\n/)[0]!.slice(0, 40).trimEnd()
     const echoDeadline = Date.now() + 3_000
     while (Date.now() < echoDeadline) {
       const pane = await tmux.capturePane(handle.tmuxName)
-      if (marker && pane.includes(marker)) break
+      if (promptStillInInputRow(pane, marker)) break
       await new Promise((r) => setTimeout(r, 100))
     }
     await new Promise((r) => setTimeout(r, 250))
@@ -641,7 +645,7 @@ function promptStillInInputRow(pane: string, marker: string): boolean {
     if (!line) continue
     const trimmed = line.trimStart()
     if (trimmed.startsWith('›')) {
-      return trimmed.includes(marker)
+      return trimmed.includes(marker) || /^›\s*\[Pasted Content \d+ chars\]/.test(trimmed)
     }
   }
   return false
