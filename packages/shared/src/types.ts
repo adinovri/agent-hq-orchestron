@@ -416,6 +416,8 @@ export interface AgentAdapter {
   dialogOpen?(handle: TmuxHandle): Promise<boolean>
   /** Close it with Esc, which would interrupt a turn. False when it stays. */
   closeDialog?(handle: TmuxHandle): Promise<boolean>
+  /** Whether the pane shows that the agent is doing something. */
+  atWork?(handle: TmuxHandle): Promise<boolean>
   /** Present on harnesses that support Remote Control. */
   remote?: {
     /** Was this process launched with Remote Control on? */

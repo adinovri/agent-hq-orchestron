@@ -320,7 +320,8 @@ describe('a turn that is over before we look', () => {
 // ── commands the agent handles by itself ─────────────────────────────────────
 
 describe('a command without a turn', () => {
-  const output = '{"type":"system","subtype":"local_command","content":"<local-command-stdout>x</local-command-stdout>"}\n'
+  const output = ['<command-name>/context</command-name>', '<local-command-stdout>x</local-command-stdout>']
+    .map((content) => JSON.stringify({ type: 'system', subtype: 'local_command', content }) + '\n').join('')
   const typed = (text: string) => JSON.stringify({ type: 'user', message: { content: text } }) + '\n'
   const end = '{"type":"system","subtype":"turn_duration"}\n'
 
@@ -357,7 +358,7 @@ describe('a command without a turn', () => {
     const { mgr, jsonlPath } = setup(id, () => {})
     await mgr.sendInput(id, '/context')
     await mgr.sendInput(id, '/context')
-    fs.appendFileSync(jsonlPath, output)
+    fs.appendFileSync(jsonlPath, output + output)
     await vi.waitFor(() => expect(readSession(id).status).toBe('idle'), 3_000)
   })
 
@@ -428,4 +429,96 @@ describe('sending while a dialog is open', () => {
     expect(closeDialog).not.toHaveBeenCalled()
     expect(adapter.sendPrompt).not.toHaveBeenCalled()
   })
+})
+
+// ── prompts sent while the agent is at work ──────────────────────────────────
+
+describe('a prompt sent during a turn', () => {
+  const line = (l: object) => JSON.stringify(l) + '\n'
+  const typed = (content: unknown) => line({ type: 'user', message: { content } })
+  const queue = (operation: string) => line({ type: 'queue-operation', operation })
+  const answer = line({ type: 'assistant', message: { content: [{ type: 'text', text: 'ok' }] } })
+  const end = line({ type: 'system', subtype: 'turn_duration' })
+  const interrupted = typed([{ type: 'text', text: '[Request interrupted by user]' }])
+
+  /** `second` is what the agent writes as soon as the second prompt is in. */
+  async function setup(id: string, second: string, over: Partial<AgentAdapter> = {}) {
+    const jsonlPath = path.join(tmpDir, 'queue.jsonl')
+    fs.writeFileSync(jsonlPath, '')
+    const adapter = makeAdapter(over)
+    vi.mocked(adapter.sendPrompt).mockImplementation(async (_, prompt) => fs.appendFileSync(jsonlPath, prompt === 'one' ? typed('one') : second))
+    seedSession(id, { status: 'idle', keepAwake: true, jsonlPath, idleSince: null })
+    const mgr = makeManager(adapter)
+    await mgr.sendInput(id, 'one')
+    await mgr.sendInput(id, 'two')
+    const write = async (...lines: string[]) => {
+      fs.appendFileSync(jsonlPath, lines.join(''))
+      await new Promise((r) => setTimeout(r, 2_300))
+    }
+    return { mgr, write, status: () => readSession(id).status }
+  }
+  const idle = (status: () => string, ms: number) => vi.waitFor(() => expect(status()).toBe('idle'), ms)
+
+  it('keeps the session running until its own turn is over', async () => {
+    const { write, status } = await setup('dddddddd-4444-0000-0000-000000000001', queue('enqueue'))
+    await write(queue('dequeue'), answer, end)
+    expect(status()).toBe('running')
+    await write(typed('two'), answer)
+    expect(status()).toBe('running')
+    await write(end)
+    expect(status()).toBe('idle')
+  }, 15_000)
+
+  it('has nothing left to wait for when it joined that turn', async () => {
+    const { write, status } = await setup('dddddddd-4444-0000-0000-000000000002', queue('enqueue'))
+    await write(queue('remove'), answer, end)
+    expect(status()).toBe('idle')
+  }, 15_000)
+
+  it('counts as the next turn when the first ended while it was typed', async () => {
+    const { mgr, write, status } = await setup('dddddddd-4444-0000-0000-000000000003', end + typed('two'))
+    await write(answer)
+    expect(status()).toBe('running')
+    await mgr.reconcileTurnEnd('dddddddd-4444-0000-0000-000000000003', 'ok')
+    expect(status()).toBe('idle')
+  }, 15_000)
+
+  it('is not forgotten by the look at the transcript that the web page takes', async () => {
+    const id = 'dddddddd-4444-0000-0000-000000000004'
+    const { mgr, write, status } = await setup(id, queue('enqueue'), { atWork: async () => true })
+    await write(answer, end)
+    await mgr.reconcileTurnEnd(id, 'ok')
+    expect(status()).toBe('running')
+  }, 15_000)
+
+  it('runs on after an interrupt, and is done after the next', async () => {
+    const id = 'dddddddd-4444-0000-0000-000000000005'
+    const { mgr, write, status } = await setup(id, queue('enqueue'))
+    await mgr.interrupt(id)
+    expect(status()).toBe('running')
+    await write(queue('dequeue'), interrupted, typed('two'))
+    expect(status()).toBe('running')
+    await mgr.interrupt(id)
+    expect(status()).toBe('idle')
+  }, 15_000)
+
+  it('does not keep the session running for ever when it never shows up', async () => {
+    const { write, status } = await setup('dddddddd-4444-0000-0000-000000000006', '')
+    await write(answer, end)
+    expect(status()).toBe('running')
+    await idle(status, 4_000)
+  }, 15_000)
+
+  it('asks for the person when a dialog holds it up, and runs once that is closed', async () => {
+    let open = false
+    const { write, status } = await setup('dddddddd-4444-0000-0000-000000000007', queue('enqueue'), { dialogOpen: async () => open, closeDialog: async () => true })
+    open = true
+    await write(answer, end)
+    await vi.waitFor(() => expect(status()).toBe('needs_input'), 4_000)
+    open = false
+    await write(queue('dequeue'), typed('two'), answer)
+    expect(status()).toBe('running')
+    await write(end)
+    expect(status()).toBe('idle')
+  }, 20_000)
 })
