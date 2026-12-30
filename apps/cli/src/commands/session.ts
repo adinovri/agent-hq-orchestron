@@ -405,7 +405,7 @@ export function registerSession(program: Command): void {
   withCommonOptions(
     session
       .command('rename <id> <name>')
-      .description('Name a session, or change its name. Not while a turn is running; the old name is never reused'),
+      .description('Name a session, or change its name, also while it is working. The old name is never reused'),
   ).action(
     action(async (id: string, name: string, opts: CommonOpts) => {
       const result = await apiRequest<SessionMetadata & { renamePending?: boolean }>(opts, `/api/sessions/${encodeURIComponent(id)}`, {

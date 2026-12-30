@@ -55,10 +55,31 @@ describe('--name', () => {
 
 describe('rename of a live session', () => {
   it('types the command and presses Enter once it is alone on the input line', async () => {
-    vi.mocked(tmux.capturePane).mockResolvedValueOnce(pane('')).mockResolvedValue(pane('/rename vps-new'))
+    vi.mocked(tmux.capturePane).mockResolvedValueOnce(pane('')).mockResolvedValueOnce(pane('/rename vps-new')).mockResolvedValue(pane(''))
     expect(await new ClaudeAdapter().rename(handle, 'vps-new')).toBe(true)
     expect(tmux.pasteText).toHaveBeenCalledWith('t1', '/rename vps-new')
     expect(tmux.sendKeys).toHaveBeenCalledWith('t1', 'Enter')
+    expect(tmux.backspace).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['in the middle of a turn', ''],
+    ['with a prompt in the queue', 'Press up to edit queued messages'],
+  ])('works %s', async (_, input) => {
+    // No mode bar below the input line then, and the conversation may be about dialogs.
+    const working = (text: string) => [
+      '● Press Esc to cancel, or pick\n  ❯ 1. Yes', '✽ Stewing… (4s · ↓ 15 tokens)',
+      '──────────── old-name ─', `❯\u00a0${text}`, '───────────────────────', '', '',
+    ].join('\n')
+    vi.mocked(tmux.capturePane).mockResolvedValueOnce(working(input)).mockResolvedValueOnce(working('/rename vps-new')).mockResolvedValue(working(input))
+    expect(await new ClaudeAdapter().rename(handle, 'vps-new')).toBe(true)
+    expect(tmux.sendKeys).toHaveBeenCalledWith('t1', 'Enter')
+  })
+
+  it('takes a command back that Claude does not take', async () => {
+    vi.mocked(tmux.capturePane).mockResolvedValueOnce(pane('')).mockResolvedValue(pane('/rename vps-new'))
+    expect(await new ClaudeAdapter().rename(handle, 'vps-new')).toBe(false)
+    expect(tmux.backspace).toHaveBeenCalledWith('t1', '/rename vps-new'.length)
   })
 
   it('takes its text back and submits nothing when someone has a draft there', async () => {

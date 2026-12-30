@@ -111,11 +111,11 @@ function transcriptSize(jsonlPath: string): number {
   }
 }
 
-/** Rename asked for while the session is mid-turn or still starting. */
-export class SessionBusyError extends Error {
-  constructor(status: SessionStatus) {
-    super(`Cannot rename session while it is ${status}. Wait for the turn to end, or interrupt it first.`)
-    this.name = 'SessionBusyError'
+/** Rename asked for before the session has its first prompt. */
+export class SessionStartingError extends Error {
+  constructor() {
+    super('Cannot rename session while it is still starting. Try again in a moment.')
+    this.name = 'SessionStartingError'
   }
 }
 
@@ -1099,7 +1099,8 @@ export class SessionManager {
 
   /** False only when an agent is running and did not take the name. */
   private async renameLive(session: SessionMetadata, name: string): Promise<boolean> {
-    const live = resolveUseTmux(session.useTmux) && (session.status === 'idle' || session.status === 'needs_input')
+    const OPEN: SessionStatus[] = ['idle', 'needs_input', 'running', 'busy']
+    const live = resolveUseTmux(session.useTmux) && OPEN.includes(session.status)
     const adapter = this.registry.getOrThrow(session.agentType)
     if (!live || !adapter.rename) return true
     // A dialog is open in the pane: typing would answer it.
@@ -1113,17 +1114,16 @@ export class SessionManager {
   /**
    * Name a session, or change the name it has. The old name stays spent.
    *
-   * A live agent is told right away. When it can't be, the result carries
-   * `renamePending` and the agent gets the name at its next launch. That flag
-   * is for the caller only and is not stored.
+   * A live agent is told right away, also while it works. When it can't be, the
+   * result carries `renamePending` and the agent gets the name at its next
+   * launch. That flag is for the caller only and is not stored.
    */
   async rename(uuid: string, raw: string): Promise<SessionMetadata & { renamePending?: true }> {
     return this.withLock(`uuid:${uuid}`, async () => {
       const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
       if (!session) throw new Error(`Session not found: ${uuid}`)
       const name = this.fullName(raw)
-      const MOVING: SessionStatus[] = ['spawning', 'waiting', 'running', 'busy']
-      if (MOVING.includes(session.status)) throw new SessionBusyError(session.status)
+      if (session.status === 'spawning' || session.status === 'waiting') throw new SessionStartingError()
       await this.names.claim(name, uuid)
       const updated = await this.withLock(`state:${uuid}`, async () => {
         const fresh = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
@@ -2047,7 +2047,10 @@ export class SessionManager {
     // Bump activity manually — no transition fires, so the record would
     // otherwise stay at whatever lastActivityAt it had, and the dashboard
     // wouldn't reflect the queued input.
-    await writeJson(this.sessionPath(uuid), { ...now, lastActivityAt: new Date().toISOString() })
+    await this.withLock(`state:${uuid}`, async () => {
+      const fresh = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
+      if (fresh) await writeJson(this.sessionPath(uuid), { ...fresh, lastActivityAt: new Date().toISOString() })
+    })
     return now
   }
 
@@ -2839,6 +2842,10 @@ export class SessionManager {
    *  writes when the payload actually differs — avoids rewriting the file
    *  on every 20s sweep tick when nothing changed. */
   async setPendingPrompt(uuid: string, prompt: import('@agent-hq-orchestron/shared').PendingPrompt | null): Promise<void> {
+    return this.withLock(`state:${uuid}`, () => this._setPendingPromptUnlocked(uuid, prompt))
+  }
+
+  private async _setPendingPromptUnlocked(uuid: string, prompt: import('@agent-hq-orchestron/shared').PendingPrompt | null): Promise<void> {
     const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
     if (!session) return
     const cur = session.pendingPrompt

@@ -17,7 +17,7 @@ import {
   normalizeStructuredOutputTranscript,
 } from '@agent-hq-orchestron/shared'
 import { resolveClaudeTranscriptPath } from '../adapters/claude.js'
-import { SessionManager, SessionBusyError, SessionRefError } from '../domain/session-manager.js'
+import { SessionManager, SessionStartingError, SessionRefError } from '../domain/session-manager.js'
 import { SessionNameInvalidError, SessionNameTakenError } from '../domain/session-names.js'
 import { RemoteControlError } from '../domain/remote-control.js'
 
@@ -380,7 +380,7 @@ function parseCodexSqlite(codexHome: string, threadId: string): RolloutParsed {
 function refusal(err: unknown): { status: number; body: Record<string, unknown> } | null {
   if (err instanceof SessionNameInvalidError) return { status: 400, body: { error: err.message } }
   if (err instanceof SessionNameTakenError) return { status: 409, body: { error: err.message, ownerId: err.ownerId } }
-  if (err instanceof SessionBusyError || err instanceof RemoteControlError) return { status: 409, body: { error: err.message } }
+  if (err instanceof SessionStartingError || err instanceof RemoteControlError) return { status: 409, body: { error: err.message } }
   return null
 }
 

@@ -1908,10 +1908,11 @@ carries a session id.
 - **Inside Claude.** Orchestron passes the name to Claude Code (`--name`)
   every time it starts the session, so Claude's prompt box, terminal title and
   `/resume` list show the same one. Renaming an open session types `/rename`
-  into it. If that isn't possible, because a dialog is open or someone has text
-  in the input box, Orchestron leaves the pane alone, `rename` reports
-  `renamePending`, and Claude gets the name at the next reopen. Codex has no
-  equivalent, so there the name lives in Orchestron only.
+  into it, also while Claude works: the turn, the prompts in the queue and
+  background commands go on. If that isn't possible, because a dialog is open
+  or someone has text in the input box, Orchestron leaves the pane as it was,
+  `rename` reports `renamePending`, and Claude gets the name at the next
+  reopen. Codex has no equivalent, so there the name lives in Orchestron only.
 - **In the dashboard and the TUI.** The name is the session's title in the
   list and on its own page, and search finds it. You can give one when you
   spawn a session there. To change it later, use the pencil next to the title
@@ -1919,8 +1920,10 @@ carries a session id.
   refused name keeps the dialog open with the reason, and a notice tells you
   when Claude itself only takes the new name at the next reopen. The TUI has
   no rename; use the CLI.
-- **When.** A rename is refused while a turn is running. Forks and imports
-  start unnamed unless you pass `--name`; `respawn` and `reopen` keep the name.
+- **When.** At any time, except in the first moments, before a session that
+  is starting has its first prompt. A headless session that is working passes
+  the new name on with its next turn. Forks and imports start unnamed unless
+  you pass `--name`; `respawn` and `reopen` keep the name.
 - **More than one machine.** Set `instanceLabel` (see
   [DEPLOY.md](DEPLOY.md)) and every new name gets it in front: on a host
   labelled `vps`, `--name report` creates `vps-report`. On that host you can
