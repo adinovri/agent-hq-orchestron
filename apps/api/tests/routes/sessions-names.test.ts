@@ -142,11 +142,18 @@ describe('refusals', () => {
     expect(adapter.spawn).not.toHaveBeenCalled()
   })
 
-  it('409 for a rename in the middle of a turn', async () => {
+  it('409 for a rename before the session has started, but not in the middle of a turn', async () => {
+    let ready!: () => void
+    adapter.waitTuiReady = vi.fn(() => new Promise<void>((r) => { ready = r }))
     const { id } = (await spawn()).json()
+    const rename = () => app.inject({ method: 'PATCH', url: `/api/sessions/${id}`, payload: { name: 'report' } })
+    const early = await rename()
+    expect(early.statusCode).toBe(409)
+    expect(early.json().error).toContain('still starting')
+    await vi.waitFor(() => expect(adapter.waitTuiReady).toHaveBeenCalled())
+    ready()
     await vi.waitFor(async () => expect((await app.inject(`/api/sessions/${id}`)).json().status).toBe('running'))
-    const res = await app.inject({ method: 'PATCH', url: `/api/sessions/${id}`, payload: { name: 'report' } })
-    expect(res.statusCode).toBe(409)
+    expect((await rename()).json()).toMatchObject({ name: 'vps-report', status: 'running' })
   })
 
   it('400 for a rename bundled with other edits, applying neither', async () => {

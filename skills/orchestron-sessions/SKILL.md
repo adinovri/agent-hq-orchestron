@@ -61,7 +61,7 @@ result has the name as stored, which may carry this machine's prefix.
 ```bash
 orchestron session get X --json                       # status, model, project
 orchestron session send X --prompt "…"                # prompt it through Orchestron
-orchestron session rename X Y                         # not while it is working
+orchestron session rename X Y                         # also while it is working
 orchestron session metadata X --remote-control false  # or true, when asked
 orchestron session archive X                          # finished: stops the process
 ```

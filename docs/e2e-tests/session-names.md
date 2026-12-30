@@ -89,6 +89,8 @@ Spec: [USAGE.md § Session names](../USAGE.md#session-names)
 1. With the session at `idle`: `orch session rename report-$RUN summary-$RUN --json`
 2. Look at the dashboard, and at the attached Claude.
 3. `orch session get report-$RUN --json`
+4. Send a prompt that takes a minute and a second one behind it. While the
+   first runs, rename the session to `busy <RUN>`, then to `summary <RUN>` again.
 
 **Expect**
 
@@ -96,6 +98,8 @@ Spec: [USAGE.md § Session names](../USAGE.md#session-names)
 - Claude's prompt box shows it too, unless the command reported
   `renamePending: true`.
 - Step 3 fails and says what the session is called now.
+- Step 4: both renames report `renamePending: false`, Claude's prompt box
+  follows at once, the status stays `running`, and both prompts are answered.
 
 ---
 
@@ -158,8 +162,9 @@ saying why.
 
 - Step 1: the dialog closes and the title is `page-<RUN>`, on the card too.
 - Step 2: the present name is filled in and **Save** is greyed out.
-- Steps 3 and 4: the dialog stays open with what you typed and the server's
-  reason: already used, invalid, or running. The title does not change.
+- Step 3: the dialog stays open with what you typed and the server's reason:
+  already used, or invalid. The title does not change.
+- Step 4: the title changes, and Claude goes on with its answer.
 - Step 5: the name becomes the title. If the server allows Remote Control, its
   button is no longer greyed out.
 - Step 6: the title changes, and a notice says that Claude shows the old name

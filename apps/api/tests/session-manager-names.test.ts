@@ -2,10 +2,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { SessionManager, SessionBusyError, SessionRefError } from '../src/domain/session-manager.js'
+import { SessionManager, SessionStartingError, SessionRefError } from '../src/domain/session-manager.js'
 import { SessionNameInvalidError, SessionNameTakenError } from '../src/domain/session-names.js'
 import { AdapterRegistry } from '../src/adapters/registry.js'
-import type { AgentAdapter, SessionMetadata, SpawnConfig } from '@agent-hq-orchestron/shared'
+import type { AgentAdapter, PendingPrompt, SessionMetadata, SpawnConfig } from '@agent-hq-orchestron/shared'
 
 let tmpDir: string
 let jsonl: string
@@ -173,10 +173,10 @@ describe('renaming', () => {
     expect(read(A)).toEqual({ ...before, name: 'report' })
   })
 
-  it.each(['spawning', 'waiting', 'running', 'busy'] as const)('is refused while %s, without spending the name', async (status) => {
+  it.each(['spawning', 'waiting'] as const)('is refused while %s, without spending the name', async (status) => {
     const mgr = makeManager()
     seed(A, { status })
-    await expect(mgr.rename(A, 'report')).rejects.toBeInstanceOf(SessionBusyError)
+    await expect(mgr.rename(A, 'report')).rejects.toBeInstanceOf(SessionStartingError)
     expect((await mgr.rename(seed(B), 'report')).name).toBe('report')
   })
 
@@ -194,6 +194,19 @@ describe('renaming', () => {
     ready()
     await sent
     expect(read(A).name).toBe('report')
+  })
+
+  it('is not undone by a prompt that goes into the queue, or a dialog that is noticed, at the same moment', async () => {
+    let typing = 0
+    const mgr = makeManager(makeAdapter({ sendPrompt: vi.fn(() => new Promise<void>((r) => { setTimeout(r, typing) })) }))
+    seed(A, { status: 'running' })
+    const dialog = { kind: 'selector', title: 'Proceed?', options: ['Yes', 'No'], capturedAt: '' } as unknown as PendingPrompt
+    for (let i = 0; i < 40; i++) {
+      typing = i % 20
+      const noticed = new Promise((r) => { setTimeout(r, typing) }).then(() => mgr.setPendingPrompt(A, i % 2 ? null : dialog))
+      await Promise.all([mgr.sendInput(A, 'go'), mgr.rename(A, `report-${i}`), noticed])
+      expect(read(A).name).toBe(`report-${i}`)
+    }
   })
 
   it('is not undone by a metadata edit at the same moment', async () => {
@@ -296,11 +309,12 @@ describe('the agent gets the same name', () => {
 })
 
 describe('renaming a session with a live agent', () => {
-  it('tells the agent, using the stored name', async () => {
+  it.each(['idle', 'needs_input', 'running', 'busy'] as const)('tells the agent while %s, using the stored name, and leaves the status alone', async (status) => {
     const rename = vi.fn().mockResolvedValue(true)
-    const renamed = await makeManager(makeAdapter({ rename }), 'vps').rename(seed(A), 'report')
+    const renamed = await makeManager(makeAdapter({ rename }), 'vps').rename(seed(A, { status }), 'report')
     expect(rename).toHaveBeenCalledWith(expect.objectContaining({ tmuxName: 'mock' }), 'vps-report')
     expect(renamed).not.toHaveProperty('renamePending')
+    expect(read(A)).toMatchObject({ name: 'vps-report', status })
   })
 
   it.each([
@@ -315,6 +329,7 @@ describe('renaming a session with a live agent', () => {
 
   it.each([
     ['sleeping', { status: 'sleeping' }], ['archived', { status: 'succeeded' }], ['headless', { useTmux: false }],
+    ['working headless', { useTmux: false, status: 'running' }],
   ] as const)('types nothing into a %s session', async (_, over) => {
     const rename = vi.fn().mockResolvedValue(true)
     const renamed = await makeManager(makeAdapter({ rename })).rename(seed(A, over), 'report')

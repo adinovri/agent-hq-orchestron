@@ -747,7 +747,8 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   /**
-   * Type `/rename <name>` into a session at rest.
+   * Type `/rename <name>` into an open session. Claude takes it at once, also in
+   * the middle of a turn, which goes on as if nothing happened.
    *
    * Enter is pressed only once the input line holds the command and nothing
    * else. Someone attached to the pane may have a half-written prompt there,
@@ -756,19 +757,26 @@ export class ClaudeAdapter implements AgentAdapter {
   async rename(handle: TmuxHandle, name: string): Promise<boolean> {
     if (handle.headless) return false
     return this.whileTyping(handle.tmuxName, async () => {
-      const before = await tmux.capturePane(handle.tmuxName)
-      const modal = [TRUST_PROMPT_RE, MENU_INTERSTITIAL_RE, ESC_DISMISS_RE].some((re) => re.test(before))
-      if (modal || !TUI_READY_RE.test(before)) return false
+      if (!inputLineShown(await tmux.capturePane(handle.tmuxName))) return false
 
       const command = `/rename ${name}`
+      const typed = squash(command)
+      const input = async () => inputText(await tmux.capturePane(handle.tmuxName))
       await tmux.pasteText(handle.tmuxName, command)
       const deadline = Date.now() + 2_000
-      while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 200))
-        const line = (await tmux.capturePane(handle.tmuxName)).split('\n').filter((l) => l.trimStart().startsWith('❯')).at(-1)
-        if (line?.trim().slice(1).trim() !== command) continue
+      let line: string | null
+      do {
+        await pause(100)
+        line = await input()
+      } while (!line?.endsWith(typed) && Date.now() < deadline)
+
+      if (line === typed) {
         await tmux.sendKeys(handle.tmuxName, 'Enter')
-        return true
+        const taken = Date.now() + 3_000
+        do {
+          if (await input() !== typed) return true
+          await pause(50)
+        } while (Date.now() < taken)
       }
       await tmux.backspace(handle.tmuxName, command.length)
       return false
