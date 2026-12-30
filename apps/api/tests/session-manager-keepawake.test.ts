@@ -504,7 +504,7 @@ describe('a prompt sent during a turn', () => {
 
   it('tells the agent which prompt it stops, and whether the queue goes on', async () => {
     const id = 'dddddddd-4444-0000-0000-000000000008'
-    const interrupt = vi.fn(async () => {})
+    const interrupt = vi.fn(async (_handle: TmuxHandle, _prompt: string | null, goesOn: boolean) => goesOn)
     const { mgr, write, status } = await setup(id, queue('enqueue'), { interrupt })
     await mgr.interrupt(id)
     expect(interrupt).toHaveBeenLastCalledWith(expect.anything(), 'one', true)
@@ -517,11 +517,25 @@ describe('a prompt sent during a turn', () => {
   it('runs on for a prompt that comes in during an interrupt', async () => {
     const id = 'dddddddd-4444-0000-0000-000000000009'
     let send = async () => {}
-    const { mgr, write, status } = await setup(id, queue('enqueue'), { interrupt: () => send() })
+    const { mgr, write, status } = await setup(id, queue('enqueue'), { interrupt: async () => { await send(); return false } })
     await write(queue('remove'), answer)
     send = async () => { await mgr.sendInput(id, 'three') }
     await mgr.interrupt(id)
     expect(status()).toBe('running')
+  }, 15_000)
+
+  it('is not ended by a late report that the turn before it was cut short', async () => {
+    const id = 'dddddddd-4444-0000-0000-000000000010'
+    let working = true
+    const { mgr, write, status } = await setup(id, queue('enqueue'), { atWork: async () => working })
+    await write(answer, queue('dequeue'), interrupted, typed('two'))
+    await mgr.remoteEvent(id, 'end', null)
+    await new Promise((r) => setTimeout(r, 500))
+    expect(status()).toBe('running')
+    // Cut short itself, which the transcript need not say.
+    working = false
+    await mgr.remoteEvent(id, 'end', null)
+    await idle(status, 1_000)
   }, 15_000)
 
   it('does not keep the session running for ever when it never shows up', async () => {

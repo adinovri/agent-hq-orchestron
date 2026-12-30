@@ -353,7 +353,8 @@ delete the new record).
 - The session is still alive: sending another turn works and the model
   has the partial turn in context.
 - Interrupted before Claude has written anything, right after sending
-  included (also with a `UserPromptSubmit` hook), the prompt is not left
+  included (also with a `UserPromptSubmit` hook, or when the prompt was
+  typed in the terminal or sent over Remote Control), the prompt is not left
   on Claude's input line, and the next one arrives on its own. Text that
   someone was typing in the terminal is still there.
 

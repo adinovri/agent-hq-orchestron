@@ -419,9 +419,9 @@ export interface AgentAdapter {
   /** Stop the turn. An agent that puts the prompt back on its input line has
    *  to clear that, or the next prompt joins it. Anything else on that line
    *  stays. `prompt` is the last one in the transcript, which may not have the
-   *  one it is working on yet. `goesOn`: it has another in its queue. Without
-   *  this, Esc is all there is. */
-  interrupt?(handle: TmuxHandle, prompt: string | null, goesOn: boolean): Promise<void>
+   *  one it is working on yet. `goesOn`: it has another in its queue. Resolves
+   *  true when it does. Without this, Esc is all there is. */
+  interrupt?(handle: TmuxHandle, prompt: string | null, goesOn: boolean): Promise<boolean>
   /** Whether the pane shows that the agent is doing something. */
   atWork?(handle: TmuxHandle): Promise<boolean>
   /** Present on harnesses that support Remote Control. */

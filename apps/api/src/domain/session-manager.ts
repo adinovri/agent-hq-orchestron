@@ -99,7 +99,8 @@ interface TurnWatch {
   from: number
   start: TurnTracker
   now: TurnTracker
-  look: () => void
+  /** `reported`: the agent says that a turn was cut short. */
+  look: (reported?: boolean) => void
 }
 
 function transcriptSize(jsonlPath: string): number {
@@ -968,11 +969,17 @@ export class SessionManager {
     this.remoteReported(before, remoteSessionId)
     if (event === 'state') return
     // Does nothing unless the session still reads `running`.
-    if (event === 'end') return this.reconcileTurnEnd(uuid, '')
+    if (event === 'end') {
+      // It doesn't say which turn. By now the next one in the queue may be on.
+      const watcher = this.turnWatchers.get(uuid)
+      const watch = watcher && this.turnWatches.get(watcher)
+      return watch ? watch.look(true) : this.reconcileTurnEnd(uuid, '')
+    }
     // Already on its way: the prompt came through `sendInput`, which does this.
     if (!REST_STATES.includes(before.status) && !BUSY_STATES.includes(before.status)) return
     await this.transition(uuid, 'running')
-    if (before.jsonlPath) this.watchForTurnEnd(uuid, before.jsonlPath)
+    // `sendInput` may have got there first after all, and knows more.
+    if (before.jsonlPath && !this.turnWatchers.has(uuid)) this.watchForTurnEnd(uuid, before.jsonlPath)
   }
 
   /** The running process was launched with the switch the other way. */
@@ -2195,7 +2202,7 @@ export class SessionManager {
 
     // Claude goes on with what is in its queue, so the session stays `running`.
     const { from, turn } = await this.turnSoFar(session)
-    const goesOn = session.status === 'running' && turn.pending
+    let goesOn = session.status === 'running' && turn.pending
     if (goesOn) {
       turn.cut()
       this.watchForTurnEnd(uuid, session.jsonlPath, { from, turn })
@@ -2206,9 +2213,10 @@ export class SessionManager {
     const watcher = this.turnWatchers.get(uuid)
     const adapter = this.registry.get(session.agentType)
     try {
-      if (adapter?.interrupt && session.status === 'running') {
+      // A prompt typed in the terminal leaves the status as it was.
+      if (adapter?.interrupt && (session.status === 'running' || await adapter.atWork?.(handle))) {
         const { lines } = await readJsonlFrom(session.jsonlPath, 0).catch(() => ({ lines: [] }))
-        await adapter.interrupt(handle, lines.map(promptOf).filter((p) => p !== null).at(-1) ?? null, goesOn)
+        goesOn = await adapter.interrupt(handle, lines.map(promptOf).filter((p) => p !== null).at(-1) ?? null, goesOn)
       } else {
         const tmux = await import('../adapters/tmux.js')
         await tmux.sendKeys(handle.tmuxName, 'Escape')
@@ -2310,25 +2318,35 @@ export class SessionManager {
     // A turn is over and another should follow, but the transcript can't be
     // relied on to say so if that is not to be: the prompt was a command that
     // only opened a dialog, or a dialog keeps the queue waiting.
-    const look = () => {
+    let cutShort = false
+    let news = 0
+    const look = (reported = false) => {
+      cutShort ||= reported
       clearTimeout(silence)
-      if (turn.open || !turn.pending) return
+      if (!cutShort && (turn.open || !turn.pending)) return
       silence = setTimeout(async () => {
+        const at = news
         const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
-        if (!current() || turn.open || !session) return
+        if (!current() || !session) return
         const adapter = this.registry.getOrThrow(session.agentType)
         const handle = handleFor(session)
         const dialog = await adapter.dialogOpen?.(handle).catch(() => false) ?? false
         const working = !dialog && (await adapter.atWork?.(handle).catch(() => false) ?? false)
-        if (!current() || turn.open) return
-        if (dialog && !heldUp) {
+        if (!current()) return
+        if (news !== at) return look()
+        if (dialog && !heldUp && !turn.open) {
           heldUp = true
           await this.transition(uuid, 'needs_input').catch(() => {})
         }
-        if (dialog || working) return look()
+        if (dialog || working) {
+          cutShort = false
+          return look()
+        }
+        if (cutShort) lastAssistantText = ''
+        turn.cut()
         turn.forget()
         await finish()
-      }, QUEUE_SILENCE_MS)
+      }, cutShort ? 0 : QUEUE_SILENCE_MS)
       silence.unref()
     }
     this.turnWatches.set(tailer, { from, start: turn.copy(), now: turn, look })
@@ -2342,6 +2360,7 @@ export class SessionManager {
       } | null
       if (!obj) return
       const ended = turn.feed(obj)
+      news++
       look()
 
       // Buffer the most recent assistant text block seen in this stream.
