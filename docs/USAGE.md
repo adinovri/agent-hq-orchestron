@@ -71,8 +71,8 @@ agent process runs on your host.
 
 | Requirement | Why | Verify |
 |---|---|---|
-| Node 20 LTS | runs orchestron | `node --version` |
-| npm 10+ | bundled with Node 20 | `npm --version` |
+| Node 22 or newer | runs orchestron | `node --version` |
+| npm 10+ | bundled with Node | `npm --version` |
 | `claude` CLI | agent harness (required) | `claude --version` |
 | `tmux` 3.2+ | session multiplexing | `tmux -V` |
 | ~500 MB free disk | build output + transcripts | `df -h ~` |
@@ -127,7 +127,7 @@ Three sections cover 90 % of daily use — read them in order:
 | Section | What you will learn |
 |---|---|
 | [1 — Concepts](#1-concepts-in-one-page) | Project, Session, Schedule, Note — the four objects orchestron manages |
-| [3 — Session lifecycle](#3-sessions--the-core-loop) | How a session moves between `running`, `idle`, `needs_input`, `sleeping`, and `terminal` |
+| [3 — Session lifecycle](#3-sessions--the-core-loop) | How a session moves between `running`, `busy`, `idle`, `needs_input`, `sleeping`, and `terminal` |
 | [3 — Reopen / Fork / Respawn](#reopen-vs-fork-vs-respawn) | The three ways to revive or branch a finished session |
 
 ### What next?
@@ -244,6 +244,8 @@ away without crowding the header on mobile. The dialog:
   checkbox starts on the project's default and the helper text under it
   spells out what each mode gives up; see
   [Headless mode](#headless-mode-no-tmux).
+- **Keep awake** — off by default. On, the session never goes to sleep on
+  idle. See [Keep awake](#keep-awake).
 - **Remote Control** — shown when the server allows it, for a Claude session
   in tmux. Needs a name. See [Remote Control](#remote-control).
 - **Attachments** — drag/drop files (or paperclip button, or paste
@@ -506,7 +508,7 @@ Action buttons (based on state):
 | ▶ Play (green) | **Reopen** — resume with same context, same claude-session-uuid | terminal states (`succeeded`, `killed`, `failed`) |
 | Fork (blue) | **Clone** — spawn a new session inheriting this conversation | always |
 | ↻ Rotate (orange) | **Respawn** — fresh session with same prompt, new harness UUID | terminal states |
-| 🔒 Padlock | **Keep awake** — on or off | not terminal |
+| 🔒 Padlock | **Keep awake** — on (blue, closed) or off; see [Keep awake](#keep-awake) | not terminal |
 | Radio waves | **Remote Control** — on (green) or off; see [Remote Control](#remote-control) | not terminal, Claude in tmux, and the server allows it |
 | ✓ Check (green) | **Archive** — mark succeeded, kill tmux | active states |
 | ↓ Download (sky) | **Export bundle** — auth-aware fetch + Save-File on `.jsonl` / `.tar.gz` | session has a `claudeSessionUuid` |
@@ -644,6 +646,38 @@ spawning ──▶ waiting ──▶ running ──▶ needs_input
 any active state ──▶ killed  (X button)
 any state       ──▶ failed  (crash)
 ```
+
+A tmux session takes one more state on the way, when a turn ends with
+commands still running in the background:
+
+```
+running ──▶ busy ──▶ idle      (the commands are done)
+             │
+             └──▶ (send input) ──▶ running
+```
+
+#### Busy: background commands still running
+
+`busy` means that the turn is over, but something it started is still running
+in the session's tmux pane: a dev server, a long build, a `sleep`.
+
+- **You can use it as usual.** Send input, archive or kill it, exactly as at
+  `idle`. Archiving and killing close the window, so don't count on the
+  commands surviving that.
+- **It isn't swept.** The idle timer doesn't run, so the sweeper can't close
+  the window under the commands. Orchestron looks again every 60 s; once they
+  are done the session goes to `idle`, and the idle timer starts from there.
+- **After 24 h it goes to `idle` anyway**, so a forgotten process can't hold
+  the window forever. From there it sleeps like any other session, which does
+  end the process. To let one run for longer, turn on
+  [Keep awake](#keep-awake).
+- **MCP servers don't count.** They run for as long as the session does.
+- **It is for Claude sessions in tmux.** A headless session has no pane to
+  look at, and a Codex turn that ends goes straight to `idle` or
+  `needs_input`.
+
+A turn that ends on a question goes to `needs_input` instead, whatever is
+still running.
 
 Headless sessions follow the same shape with two differences: there is no
 TUI to wait for, so no `waiting`; and the sleep on either side of the idle
@@ -1094,6 +1128,33 @@ does a cold-start `claude --resume <uuid>` transparently — ~3-5s of
 "spawning" state, then back to `running`. No manual reopen button, no
 new session id.
 
+`busy` is not swept either; see
+[Busy](#busy-background-commands-still-running).
+
+#### Keep awake
+
+A switch per session that turns the idle sweeper off for it, so that its tmux
+window stays open however long it sits there. Use it for a session you stay
+attached to, or one whose background process has to outlive the 24 h that
+[`busy`](#busy-background-commands-still-running) allows.
+
+| Where | How |
+|---|---|
+| Dashboard | The padlock on the card or the session page; **Keep awake** in the spawn dialog. The card shows a `keep-awake` badge while it is on |
+| CLI | `orchestron session spawn … --keep-awake`, later `orchestron session metadata <id> --keep-awake true` (or `false`) |
+| TUI | `l` on a session; a step of its own in the SpawnWizard. A 🔒 marks the session while it is on |
+
+- It is off unless you turn it on, and you can flip it at any time, during a
+  turn too. The dashboard and the TUI don't offer it on finished sessions.
+- Turned off after the session has already sat idle for longer than the
+  timeout, the session goes to sleep right away.
+- It doesn't wake a sleeping session; send input for that.
+- A fork starts with the setting of the session it came from. Reopen and
+  Respawn keep it.
+- An open window counts towards `maxConcurrent`, so leave it off where you
+  don't need it. [Remote Control](#remote-control) keeps a session awake by
+  itself, whatever this switch says.
+
 **Config:**
 ```json
 // ~/.orchestron/config.json
@@ -1141,13 +1202,17 @@ if the original record lacks them (pre-2026-09-04 sessions).
 ### Context usage indicator
 
 In the session detail transcript header, next to the polling status,
-Claude sessions show `ctx  38K / 200K [bar] ⤴N` — the last turn's
+Claude sessions show `ctx  38K / 1M [bar] ⤴N` — the last turn's
 effective context (input + cache_read + cache_creation) against the
-200K native ceiling. Bar color grades emerald → amber → red as you
-approach the limit. The `⤴N` chip appears once Claude has auto-compacted
+context window of the session's model. Claude's transcript doesn't name that
+window, so Orchestron goes by the model: 1M for Fable and for Opus and Sonnet
+from 4.6 on, and for any model with a `[1m]` suffix; 200K for Haiku, for older
+models, and when the model isn't known. Bar color grades emerald → amber →
+red as you approach the limit. The `⤴N` chip appears once Claude has auto-compacted
 at least once; tooltip has the full breakdown + timestamp of last
-compaction. Not shown for non-Claude harnesses (different transcript
-shape).
+compaction. For Codex it shows when the session has a rollout file, as
+headless ones do, with the window that Codex itself reports; the Codex TUI
+keeps those numbers to itself (see [Codex adapter](#codex-adapter)).
 
 ### Shared memory pool
 
@@ -1196,9 +1261,8 @@ Orchestron's `/transcript` endpoint auto-detects: reads JSONL for
 claude, SQLite for codex.
 
 **No harness-level pricing catalog for codex either** — orchestron's
-`apps/api/src/domain/pricing-table.ts` carries Claude tier rates
-(Sonnet $3/$15, Opus $15/$75, Haiku $0.80/$4 per MTok + cache
-read/create) but zero codex entries. Adding them wouldn't be
+`apps/api/src/domain/pricing-table.ts` carries Anthropic's published
+rates per Claude model, but zero codex entries. Adding them wouldn't be
 meaningful: ChatGPT Plus/Pro/Enterprise is flat-rate bundled — no
 per-token dollar rate to enumerate. Codex's own
 `~/.codex/models_cache.json` also carries no pricing key (grepped).
@@ -1257,7 +1321,7 @@ But injecting `/status` into the tmux pane is fundamentally unsafe:
    query — zero adapter rewrite. Recommended first move.
 
 Until one of those lands, orchestron shows **no** context/quota data
-for codex sessions. Codex is flat-rate bundled so $ cost = N/A
+for codex sessions in tmux. Codex is flat-rate bundled so $ cost = N/A
 anyway; the missing metric is really just "% context used" and
 weekly/5h quota — visible in the TUI itself if the user types
 `/status` manually.
@@ -1620,9 +1684,10 @@ Screen) and Android Chrome.
 
 **First pair from a new device:**
 
-1. On the host machine, visit `/pair` in a browser that's already
-   authenticated (or with the Bearer token in query string).
-2. Scan the QR with the phone's camera.
+1. On the host machine, run `orchestron qr`. It needs a `remoteToken` in the
+   config file; `orchestron token rotate` writes one (restart the API after).
+2. Scan the QR with the phone's camera. It opens `/pair` with the token in
+   the link, so don't share the screen while it shows.
 3. Token is saved to `localStorage` (survives tabs + reloads).
 
 **Reset a device** (if PWA cache is misbehaving): visit `/api/reset` —
@@ -1697,7 +1762,7 @@ run; there is nothing to preserve past a month.
 
 Two ways to drive orchestron without opening the browser. The CLI is
 script-friendly and CI-ready; the TUI is interactive and terminal-native.
-[§ 10.6](#106-cli-vs-tui-vs-web-decision-guide) has a quick decision guide.
+[§ 10.9](#109-cli-vs-tui-vs-web-decision-guide) has a quick decision guide.
 
 ### CLI — `orchestron`
 
@@ -1807,6 +1872,7 @@ orchestron session respawn "$ID" --tmux
 
 # Edit + close
 orchestron session metadata "$ID" --model claude-opus-5 --effort high
+orchestron session metadata "$ID" --keep-awake true   # or false
 orchestron session archive "$ID"                      # the "mark success" action
 orchestron session kill "$ID"
 orchestron session rm "$ID"                           # delete the record
@@ -2033,7 +2099,8 @@ truncated to the date — so a bound copied straight out of
 These numbers are priced from the transcript by orchestron's own rate
 table and will not match a session record's `costUsd`, which is what
 the harness reported. Neither is wrong; they measure different things.
-See [§ 3](#3-sessions--the-core-loop).
+See [§ 3](#3-sessions--the-core-loop). Only Claude sessions are counted:
+Codex has no per-token rate to price (see [Codex adapter](#codex-adapter)).
 
 #### 10.5 Projects
 
@@ -2157,9 +2224,13 @@ React-Ink terminal UI with full read + write parity to the web
 dashboard. Reads the same API; no browser required.
 
 ```bash
-orchestron tui                            # picks up ~/.orchestron/config.json
+orchestron tui                            # http://localhost:8080, no token
 orchestron tui --url http://127.0.0.1:8090 --token "$TOKEN"
 ```
+
+Unlike the other commands it doesn't read `~/.orchestron/config.json` or the
+environment for these two, so pass them when your server isn't on the default
+port or needs a token. It runs through `tsx`, which has to be on your `PATH`.
 
 **Theme:** set `ORCHESTRON_TUI_THEME` env var or put presets in
 `~/.orchestron/tui-theme.json`. Presets: `default`, `dark`,
@@ -2181,7 +2252,6 @@ nine real state machine states. Controls:
 | `P` | Projects screen (drills into MCP config JSON viewer) |
 | `,` | Settings screen (read-only, from `GET /api/settings`) |
 | `m` | Metrics screen (auto-refreshes every 10 s, ASCII cost/session/token table) |
-| `/` | Command palette (metrics / schedules / projects / settings / dashboard / spawn / quit) |
 | `q` | Quit |
 
 The header shows a `needs_input` stat chip with a count of sessions
@@ -2213,7 +2283,7 @@ polls every 3 s. Entries are styled by role:
 | `e` | Export — opens path input dialog, writes bundle to disk |
 | `y` | Copy session UUID to clipboard (clipboardy with OS fallback) |
 | `M` | Metadata edit — MetadataEditWizard (3 steps: model → effort → confirm) |
-| `l` | Keep awake on or off |
+| `l` | [Keep awake](#keep-awake) on or off |
 | `c` | [Remote Control](#remote-control) on or off |
 | `d` | Open Diagnostics panel |
 | `D` | Open Delegation graph (ASCII tree) |

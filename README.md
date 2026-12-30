@@ -1,9 +1,10 @@
 # agent-hq-orchestron
 
 A web-based supervisor for coding agents (Claude and Codex; OpenCode
-adapter on the roadmap). Runs
-locally, drives interactive `claude` / `codex` under tmux — uses your
-subscription quota (Anthropic Pro/Max, ChatGPT Plus/Pro), not API credit.
+adapter on the roadmap). Runs locally and drives your own `claude` /
+`codex` CLI, interactively under tmux by default. When that CLI is signed in
+with a plan (Anthropic Pro/Max, ChatGPT Plus/Pro), sessions use your
+subscription quota, not API credit.
 
 Inspired by [Tycho](https://github.com/firewalker06/tycho); this project
 reimplements the core ideas (agent orchestration, delegation lineage,
@@ -15,8 +16,9 @@ file-based storage) as a TypeScript + Node.js + Next.js web app.
   device on your tailnet, each running in its own tmux window on the
   host.
 - **Multi-project + multi-harness** — one dashboard, sessions scoped per
-  project, mix Claude / Codex harnesses (OpenCode planned; whichever adapters
-  are installed).
+  project, mix Claude / Codex harnesses (OpenCode planned). Claude is on by
+  default; turn Codex on with `adapters.codex` in the
+  [config file](docs/DEPLOY.md#4-configure).
 - **Full session lifecycle** — reopen a terminal session (resume the
   same conversation via `claude --resume` or `codex resume <uuid>`),
   fork one to explore a divergent path, respawn from the same prompt
@@ -58,9 +60,19 @@ file-based storage) as a TypeScript + Node.js + Next.js web app.
   fleet-wide off switch — it hides the toggle and coerces headless
   requests to tmux rather than failing them. See
   [Headless mode](docs/USAGE.md#headless-mode-no-tmux).
-- **Sleep on idle** — sessions unused for 15 min go to `sleeping`
-  (tmux released, no resources held). Sending input auto-wakes them
-  via the harness's native resume flag in ~3 s.
+- **Sleep on idle** — sessions unused for 15 min (`idleTimeoutMs`) go to
+  `sleeping` (tmux released, no resources held). Sending input auto-wakes
+  them via the harness's native resume flag in ~3 s.
+- **Keep awake** — a switch per session that turns that sleep off, for one
+  you want to keep open. It is the padlock on the card and the session page,
+  a checkbox in the spawn dialog, `l` in the TUI, and `--keep-awake` on
+  `session spawn` / `session metadata`. See
+  [Keep awake](docs/USAGE.md#keep-awake).
+- **Busy status** — when a Claude turn is over but a command it started
+  still runs in the background, such as a dev server or a long build, the
+  session shows `busy` instead of `idle` and isn't put to sleep under it.
+  You can still send it input. See
+  [Busy](docs/USAGE.md#busy-background-commands-still-running).
 - **Shared memory pool** — Claude sessions across every workspace
   symlink `<configDir>/projects/<cwd>/memory/` → `~/.claude/shared-memory/`,
   so MEMORY.md and entries are visible fleet-wide. Codex sessions get
@@ -70,12 +82,16 @@ file-based storage) as a TypeScript + Node.js + Next.js web app.
   stay per-CODEX_HOME so conversation state remains isolated per identity).
 - **Context indicator** — the transcript header shows live
   `ctx N / limit [bar] ⤴compactions` so you know how heavy a session
-  is running. Claude uses a fixed 200K ceiling client-side; Codex
-  reports the model's native context window per turn.
+  is running. For Claude the limit follows the session's model: 1M for
+  Fable and for Opus and Sonnet from 4.6 on, 200K for Haiku and older
+  models. Codex reports its own limit, in headless sessions. See
+  [Context usage indicator](docs/USAGE.md#context-usage-indicator).
 - **AskUserQuestion inline** — when Claude asks a structured question,
   the transcript renders it as a card with the options as clickable
   pills (plus an `✎ Other` free-text). Pick, hit send, answer goes
   back to the session — no need to attach to the tmux pane to reply.
+- **File attachments** — drag, paste or pick files in the spawn dialog and
+  the message box, or pass `--attachment` to `session spawn`.
 - **Pending-prompt banner** — a 20 s background sweep watches every
   live claude AND codex tmux pane for the universal TUI selector
   modal (permission approval, AskUserQuestion buffered by claude,
@@ -89,7 +105,7 @@ file-based storage) as a TypeScript + Node.js + Next.js web app.
   source session's own mode does not constrain the choice. Pre-check
   refuses adoption when a live process on the host is already holding
   the UUID, so two writers can't race the same transcript.
-- **Delete record** — trash icon on terminal-state sessions removes the
+- **Delete record** — trash icon on finished or sleeping sessions removes the
   orchestron record without touching the harness transcript, so a
   session can always be re-adopted later.
 - **Export / import session bundles** — download the harness transcript
@@ -101,9 +117,57 @@ file-based storage) as a TypeScript + Node.js + Next.js web app.
   of the next fires.
 - **Agent-to-agent coordination** — auto-injected MCP server so a running
   agent can spawn children, poll their state, message peers, and share
-  key-value notes (with depth/rate guardrails).
+  key-value notes (with depth/rate guardrails). The **Graph** page draws a
+  session and everything it spawned as a tree.
+- **Metrics** — tokens, estimated cost and duration of your Claude sessions,
+  per day, project and session on the **Metrics** page, and also per model or
+  harness with `orchestron metrics`. Cost is worked out from the transcripts at
+  Anthropic's published API prices, so on a subscription it is a yardstick,
+  not a bill. Codex sessions aren't counted. See
+  [Metrics](docs/USAGE.md#104-metrics).
+- **CLI and TUI** — run it all from a terminal, or from a script; see
+  [below](#command-line-and-terminal-ui).
 - **PWA UI** — installable on iOS/Android, dark themes (Orchestron
   default, Tycho warm-orange, light), polling-based transcript view.
+
+## Command line and terminal UI
+
+Link the CLI once after a build, then run it from anywhere:
+
+```bash
+(cd apps/cli && npm link)
+orchestron doctor                 # checks tmux, claude, git, config and the API
+```
+
+| Command | What it does |
+|---|---|
+| `orchestron session` | Spawn, send, answer, reopen, fork, archive, adopt, import / export |
+| `orchestron project`, `orchestron schedule` | Manage projects and cron schedules |
+| `orchestron watch <session>` | Follow a transcript live |
+| `orchestron batch <file.yaml>` | Run a list of steps, passing results from one to the next |
+| `orchestron repl` | Interactive shell with history and tab-complete |
+| `orchestron metrics` | Tokens and cost by day, project, session, harness or model |
+| `orchestron token`, `orchestron qr` | Create the bearer token, pair a phone |
+| `orchestron serve` | Start the API |
+| `orchestron tui` | Full-screen terminal dashboard |
+
+On the host itself the CLI finds the server and token in
+`~/.orchestron/config.json`. From elsewhere, use `--url` / `--token` or
+`$ORCHESTRON_URL` / `$ORCHESTRON_TOKEN`. The `session`, `project`,
+`schedule` and `metrics` commands print one JSON envelope with `--json`, for
+scripts.
+
+The TUI covers the dashboard, session pages, spawn, adopt, import, schedules,
+projects and metrics. It runs through `tsx`, which has to be on your `PATH`,
+and it doesn't read the config file. When the API isn't on port 8080 or needs
+a token, say so:
+
+```bash
+orchestron tui --url http://127.0.0.1:8090 --token "$TOKEN"
+```
+
+Every flag and key is in
+[Terminal interfaces](docs/USAGE.md#10-terminal-interfaces-cli--tui).
 
 ## Stack
 
@@ -111,39 +175,44 @@ file-based storage) as a TypeScript + Node.js + Next.js web app.
 - **Backend:** Fastify 5 + TypeScript, plain HTTP + REST polling
 - **Storage:** File-based JSON + JSONL (atomic writes with `.bak`
   recovery — Tycho pattern) under `~/.orchestron/`
-- **Subprocess model:** tmux + interactive `claude` / `codex` CLI.
-  Never `claude -p` / `--print` or `codex exec` (those bill against
-  API credit — orchestron uses your subscription quota instead)
-- **Auth:** Bearer token, QR-code pairing at `/pair`, HTTPS via Tailscale
-  Serve
+- **Subprocess model:** tmux + interactive `claude` / `codex` CLI by
+  default; `claude -p` / `codex exec` only for sessions you make
+  [headless](docs/USAGE.md#headless-mode-no-tmux). Both run on the CLI's own
+  sign-in, so with a subscription both use its quota. An API key is billed as
+  API usage in either mode
+- **Auth:** Bearer token, QR-code pairing with `orchestron qr`, HTTPS via
+  Tailscale Serve
 
 ## Quick start
+
+You need Node 22 or newer, tmux 3.2+ and a signed-in `claude` CLI.
 
 ```bash
 git clone git@github.com:adinovri/agent-hq-orchestron.git
 cd agent-hq-orchestron
 npm install
-NEXT_PUBLIC_API_URL=http://127.0.0.1:8090 npm run build
-node apps/api/dist/server.js       # or: systemd-run --user … (see DEPLOY.md)
-npx --prefix apps/web next start   # separate terminal
+NEXT_PUBLIC_API_URL=http://127.0.0.1:8080 npm run build
+node apps/api/dist/server.js            # port 8080; or a systemd unit, see DEPLOY.md
+cd apps/web && npx next start -p 3010   # separate terminal
 ```
 
-Point your browser at `http://127.0.0.1:3010`, scan the QR at `/pair`
-from your phone (once Tailscale Serve is up), and you're in.
+Point your browser at `http://127.0.0.1:3010` and you're in. To add your
+phone, set up a token and remote access first; see
+[Pairing & mobile](docs/USAGE.md#8-pairing--mobile).
 
 ## Documentation
 
 - **[User manual](docs/USAGE.md)** — day-to-day workflows, dashboard
-  tour, MCP tools, shared notes, keyboard shortcuts.
+  tour, CLI and TUI, MCP tools, shared notes, keyboard shortcuts.
 - **[Deployment guide](docs/DEPLOY.md)** — systemd units, Tailscale
   Serve, PWA setup, upgrade path.
 - **[High-level design](docs/HLD.md)** — architecture, module
   boundaries, storage schema.
 - **[Tycho research report](docs/REPORT.md)** — original comparative
   study that seeded the project.
-- **[E2E test plan](docs/e2e-tests/README.md)** — 92 numbered scenarios
-  across 13 features; smoke set of 10, stable ids (e.g. `SPAWN-03`), spec
-  authority for regression runs.
+- **[E2E test plan](docs/e2e-tests/README.md)** — over 150 scenarios with
+  stable ids (e.g. `SPAWN-03`), one file per feature, plus a short smoke set
+  to run before a deploy. `./scripts/e2e-scenario.sh list` prints them all.
 
 ## Credits
 
