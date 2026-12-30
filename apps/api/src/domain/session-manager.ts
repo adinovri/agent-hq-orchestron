@@ -99,8 +99,9 @@ interface TurnWatch {
   from: number
   start: TurnTracker
   now: TurnTracker
-  /** `reported`: the agent says that a turn was cut short. */
-  look: (reported?: boolean) => void
+  /** `last`: the turn is said to be over, by the agent when it was cut short or
+   *  by the transcript, and these were its last words. */
+  look: (last?: string) => void
 }
 
 function transcriptSize(jsonlPath: string): number {
@@ -149,7 +150,9 @@ const ALLOWED_TRANSITIONS: Record<SessionStatus, SessionStatus[]> = {
   // failure with no idle state in between. Harmless for tmux, which simply
   // never takes it.
   running: ['running', 'idle', 'busy', 'needs_input', 'succeeded', 'failed', 'killed'],
-  idle: ['running', 'needs_input', 'sleeping', 'succeeded', 'killed'],
+  // 'idle' → 'busy' when Claude has gone on by itself, as it does once a
+  // background command is done, and left another one running.
+  idle: ['running', 'busy', 'needs_input', 'sleeping', 'succeeded', 'killed'],
   busy: ['running', 'idle', 'sleeping', 'succeeded', 'killed'],
   needs_input: ['running', 'idle', 'sleeping', 'succeeded', 'killed'],
   // Two wake-ups, one per mode. A tmux session wakes through 'spawning'
@@ -749,6 +752,8 @@ export class SessionManager {
   private readonly idleSweepers = new Map<string, NodeJS.Timeout>()
   // Per-session polling timers for busy state.
   private readonly busyPollers = new Map<string, NodeJS.Timeout>()
+  /** Busy for longer than allowed, and `idle` for that reason. */
+  private readonly busyCapped = new Set<string>()
   // Safety-net sweep interval — catches sessions whose per-session timer
   // was lost (e.g. server crash, dropped notification).
   /** Sessions whose in-flight headless turn was interrupted by the user.
@@ -758,6 +763,7 @@ export class SessionManager {
   private readonly headlessInterrupts = new Set<string>()
 
   private safetyNetSweep: NodeJS.Timeout | null = null
+  private idlePaneSweep: ReturnType<typeof setInterval> | null = null
   // AskUserQuestion pane-scan sweep — catches modals that current Claude
   // buffers out of JSONL (writes flushed only when the turn ends).
   private askUserSweep: NodeJS.Timeout | null = null
@@ -973,7 +979,7 @@ export class SessionManager {
       // It doesn't say which turn. By now the next one in the queue may be on.
       const watcher = this.turnWatchers.get(uuid)
       const watch = watcher && this.turnWatches.get(watcher)
-      return watch ? watch.look(true) : this.reconcileTurnEnd(uuid, '')
+      return watch ? watch.look('') : this.reconcileTurnEnd(uuid, '')
     }
     // Already on its way: the prompt came through `sendInput`, which does this.
     if (!REST_STATES.includes(before.status) && !BUSY_STATES.includes(before.status)) return
@@ -2113,10 +2119,10 @@ export class SessionManager {
   }
 
   /**
-   * Safety-net reconciliation: forces a running→idle/needs_input transition
-   * based on the last assistant text, when the tailer's fs.watch missed the
-   * turn_duration event (known Linux inotify quirk for appends). Called by
-   * the transcript polling endpoint.
+   * Safety-net reconciliation: ends the turn when the transcript says that it
+   * is over and the session still reads `running`. Called by the transcript
+   * polling endpoint, so every two seconds while the session's page is open,
+   * and then mostly while the watcher is busy ending the turn itself.
    */
   async reconcileTurnEnd(uuid: string, lastAssistantText: string): Promise<void> {
     const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
@@ -2125,18 +2131,27 @@ export class SessionManager {
     // reconcile here would race finishHeadlessTurn and could flip the session
     // to idle while its process is still working.
     if (!resolveUseTmux(session.useTmux)) return
-    // This turn may be over, but there is a prompt in the queue.
     const watcher = this.turnWatchers.get(uuid)
     const watch = watcher && this.turnWatches.get(watcher)
-    if (watch?.now.pending) {
-      watch.now.cut()
-      watch.look()
+    let next: SessionStatus = textAsksQuestion(lastAssistantText) ? 'needs_input' : 'idle'
+    if (session.agentType === 'claude') {
+      // This turn may be over, but there is a prompt in the queue. Once is
+      // enough: every look puts off the one before it.
+      if (watch?.now.pending) {
+        if (watch.now.open) {
+          watch.now.cut()
+          watch.look()
+        }
+        return
+      }
+      // It knows about background commands, and whether the next turn is on.
+      if (watch) return watch.look(lastAssistantText)
+      if (next === 'idle') next = await this.restStatus(session)
+      const now = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
+      if (now?.status === 'running' && !this.turnWatchers.has(uuid)) await this.transition(uuid, next).catch(() => {})
       return
     }
-    const next: SessionStatus = textAsksQuestion(lastAssistantText) ? 'needs_input' : 'idle'
-    if (ALLOWED_TRANSITIONS[session.status].includes(next)) {
-      await this.transition(uuid, next).catch(() => {})
-    }
+    await this.transition(uuid, next).catch(() => {})
     // Close any dangling watcher for cleanliness
     const w = this.turnWatchers.get(uuid)
     if (w) {
@@ -2172,7 +2187,9 @@ export class SessionManager {
     const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
     if (!session) throw new Error(`Session not found: ${uuid}`)
 
-    if (session.status !== 'running' && session.status !== 'needs_input' && session.status !== 'idle') {
+    // `busy` too: Claude may have gone on by itself.
+    const INTERRUPTIBLE: SessionStatus[] = ['running', 'needs_input', 'idle', 'busy']
+    if (!INTERRUPTIBLE.includes(session.status)) {
       throw new Error(`Cannot interrupt session in ${session.status} state`)
     }
 
@@ -2240,12 +2257,7 @@ export class SessionManager {
         w.close()
         this.turnWatchers.delete(uuid)
       }
-      let nextStatus: SessionStatus = 'idle'
-      if (resolveUseTmux(session.useTmux)) {
-        // A hook of the turn may still be on its way out.
-        const { hasBg } = await this.probePaneDescendants(session.tmuxName, session.agentType, true)
-        if (hasBg) nextStatus = 'busy'
-      }
+      const nextStatus = await this.restStatus(session)
       if (this.turnWatchers.has(uuid)) return session
       // The transcript may have told the watcher already.
       return this.transition(uuid, nextStatus)
@@ -2301,10 +2313,7 @@ export class SessionManager {
         if (textAsksQuestion(lastAssistantText)) next = 'needs_input'
         // Check for background descendants before choosing idle vs busy.
         // Only probe tmux sessions (headless has no pane to walk).
-        else if (session && resolveUseTmux(session.useTmux)) {
-          const { hasBg } = await this.probePaneDescendants(session.tmuxName, session.agentType, true)
-          if (hasBg) next = 'busy'
-        }
+        else if (session) next = await this.restStatus(session)
         // The next prompt came in, here or with a watcher of its own.
         if (!current() || turn.open || turn.pending) return
         // Only transition if it's a legal move from current state.
@@ -2321,12 +2330,12 @@ export class SessionManager {
     // A turn is over and another should follow, but the transcript can't be
     // relied on to say so if that is not to be: the prompt was a command that
     // only opened a dialog, or a dialog keeps the queue waiting.
-    let cutShort = false
+    let last: string | undefined
     let news = 0
-    const look = (reported = false) => {
-      cutShort ||= reported
+    const look = (said?: string) => {
+      last = said ?? last
       clearTimeout(silence)
-      if (!cutShort && (turn.open || !turn.pending)) return
+      if (last === undefined && (turn.open || !turn.pending)) return
       silence = setTimeout(async () => {
         const at = news
         const session = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
@@ -2342,14 +2351,14 @@ export class SessionManager {
           await this.transition(uuid, 'needs_input').catch(() => {})
         }
         if (dialog || working) {
-          cutShort = false
+          last = undefined
           return look()
         }
-        if (cutShort) lastAssistantText = ''
+        if (last !== undefined) lastAssistantText = last
         turn.cut()
         turn.forget()
         await finish()
-      }, cutShort ? 0 : QUEUE_SILENCE_MS)
+      }, last === undefined ? QUEUE_SILENCE_MS : 0)
       silence.unref()
     }
     this.turnWatches.set(tailer, { from, start: turn.copy(), now: turn, look })
@@ -2530,6 +2539,7 @@ export class SessionManager {
     }
 
     await writeJson(this.sessionPath(uuid), updated)
+    if (newStatus !== 'idle') this.busyCapped.delete(uuid)
 
     // Sweeper arming based on target state. Both modes are armed — for tmux
     // the sweep releases a window, for headless it is symbolic (see
@@ -2630,6 +2640,41 @@ export class SessionManager {
     }
   }
 
+  /** What a session comes to rest in once its turn is over. */
+  private async restStatus(session: SessionMetadata): Promise<'idle' | 'busy'> {
+    // Headless has no pane to look at. `settle`, because a hook of the turn may
+    // still be on its way out.
+    if (!resolveUseTmux(session.useTmux)) return 'idle'
+    const { hasBg } = await this.probePaneDescendants(session.tmuxName, session.agentType, true)
+    return hasBg ? 'busy' : 'idle'
+  }
+
+  /** Whether Claude is in a turn that nobody sent, as it starts one when a
+   *  background command is done. Nothing reports those. */
+  private async goesOnByItself(session: SessionMetadata): Promise<boolean> {
+    if (session.agentType !== 'claude') return false
+    return await this.registry.getOrThrow('claude').atWork?.(handleFor(session)).catch(() => false) ?? false
+  }
+
+  /** From `idle` only: a prompt may have come in since we looked. */
+  private async showBusy(session: SessionMetadata): Promise<void> {
+    await this.withLock(`state:${session.id}`, async () => {
+      const now = await readJson<SessionMetadata | null>(this.sessionPath(session.id), null)
+      if (now?.status === 'idle' && now.tmuxName === session.tmuxName) await this._transitionUnlocked(session.id, 'busy')
+    })
+  }
+
+  /**
+   * Put idle Claude sessions with background commands back to `busy`. Claude
+   * goes on by itself when one is done, and may start the next at any time.
+   */
+  private async sweepIdlePanes(): Promise<void> {
+    await Promise.all((await this.list()).map(async (s) => {
+      if (s.status !== 'idle' || s.agentType !== 'claude' || this.busyCapped.has(s.id)) return
+      if (await this.restStatus(s) === 'busy') await this.showBusy(s)
+    }))
+  }
+
   // ── Busy poller (poll process tree while in 'busy' state) ─────────────
 
   private armBusyPoll(uuid: string, tmuxName: string, busySince: number): void {
@@ -2661,22 +2706,26 @@ export class SessionManager {
       console.warn(
         `[session-manager] busy-cap: session ${uuid.slice(0, 8)} exceeded busyMaxAgeMs (${this.busyMaxAgeMs}ms), forcing → idle`,
       )
+      this.busyCapped.add(uuid)
       await this.transition(uuid, 'idle').catch(() => {})
       return
     }
 
     const { hasBg, samples } = await this.probePaneDescendants(tmuxName, session.agentType, true)
+    // Between two commands, when one is done and Claude has yet to start the
+    // next.
+    const goesOn = !hasBg && await this.goesOnByItself(session)
     // That can take a moment: a prompt may have come in.
     const now = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
     if (!now || !BUSY_STATES.includes(now.status)) return
-    if (!hasBg) {
+    if (!hasBg && !goesOn) {
       console.info(
         `[session-manager] busyPoll ${uuid.slice(0, 8)}: process tree clean → idle`,
       )
       await this.transition(uuid, 'idle').catch(() => {})
     } else {
       console.info(
-        `[session-manager] busyPoll ${uuid.slice(0, 8)}: still busy [${samples.slice(0, 3).join(', ')}]`,
+        `[session-manager] busyPoll ${uuid.slice(0, 8)}: still busy [${goesOn ? 'at work' : samples.slice(0, 3).join(', ')}]`,
       )
       this.armBusyPoll(uuid, tmuxName, busySince)
     }
@@ -2718,6 +2767,12 @@ export class SessionManager {
       }).catch(() => { /* race with kill */ })
       return
     }
+    // Killing the window would end what still runs in it.
+    if (session.agentType === 'claude' && !this.busyCapped.has(uuid)) {
+      if (await this.restStatus(session) === 'busy' || await this.goesOnByItself(session)) return this.showBusy(session)
+      const now = await readJson<SessionMetadata | null>(this.sessionPath(uuid), null)
+      if (!now || !SWEEPABLE_IDLE_STATES.includes(now.status) || now.tmuxName !== session.tmuxName || this.staysAwake(now)) return
+    }
     const adapter = this.registry.getOrThrow(session.agentType)
     await adapter.kill(handleFor(session)).catch(() => { /* tmux may already be dead */ })
     // Close any dangling watcher.
@@ -2742,6 +2797,12 @@ export class SessionManager {
         this.sweepOrphans().catch(() => {})
       }, 10 * 60 * 1000)
       if (typeof this.safetyNetSweep.unref === 'function') this.safetyNetSweep.unref()
+    }
+    if (!this.idlePaneSweep) {
+      this.idlePaneSweep = setInterval(() => {
+        this.sweepIdlePanes().catch(() => {})
+      }, this.busyPollMs)
+      if (typeof this.idlePaneSweep.unref === 'function') this.idlePaneSweep.unref()
     }
     const sessions = await this.list()
     const now = Date.now()

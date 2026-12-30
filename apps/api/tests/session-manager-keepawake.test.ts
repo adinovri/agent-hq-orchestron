@@ -480,7 +480,7 @@ describe('a prompt sent during a turn', () => {
     await write(answer)
     expect(status()).toBe('running')
     await mgr.reconcileTurnEnd('dddddddd-4444-0000-0000-000000000003', 'ok')
-    expect(status()).toBe('idle')
+    await idle(status, 1_000)
   }, 15_000)
 
   it('is not forgotten by the look at the transcript that the web page takes', async () => {
@@ -543,6 +543,14 @@ describe('a prompt sent during a turn', () => {
     await write(answer, end)
     expect(status()).toBe('running')
     await idle(status, 4_000)
+  }, 15_000)
+
+  it('does not either while the web page keeps looking', async () => {
+    const id = 'dddddddd-4444-0000-0000-000000000011'
+    const { mgr, write, status } = await setup(id, '')
+    await write(answer, end)
+    const page = setInterval(() => { mgr.reconcileTurnEnd(id, 'ok').catch(() => {}) }, 500)
+    await idle(status, 5_000).finally(() => clearInterval(page))
   }, 15_000)
 
   it('asks for the person when a dialog holds it up, and runs once that is closed', async () => {

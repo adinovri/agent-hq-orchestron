@@ -392,6 +392,28 @@ counterpart — where this is refused — is
 
 ---
 
+### LIFE-12 — Background commands under an open page
+
+**Covers**: `busy`, also while the page reads the transcript, and Claude going
+on by itself.
+
+**Steps**
+
+1. Keep the page of a tmux Claude session open. Send: `Start "sleep 90" in the
+   background and answer OK. When it is done, start "sleep 90" in the
+   background once more.`
+2. Watch the status until a minute after the second command is done.
+
+**Expect**
+
+- `running` goes to `busy` after the answer, never to `idle` first.
+- It is `busy` again at the latest a minute after the second command started,
+  and `idle` at the latest a minute after that is done.
+
+**Cleanup**: Kill, Delete record.
+
+---
+
 ## Notes on current shipped behaviour
 
 - **Reopen and Fork are available for headless sessions,** with a

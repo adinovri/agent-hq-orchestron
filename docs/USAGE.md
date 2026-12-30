@@ -651,7 +651,7 @@ A tmux session takes one more state on the way, when a turn ends with
 commands still running in the background:
 
 ```
-running ──▶ busy ──▶ idle      (the commands are done)
+running ──▶ busy ◀──▶ idle     (the commands are done, or Claude started another)
              │
              └──▶ (send input) ──▶ running
 ```
@@ -661,12 +661,16 @@ running ──▶ busy ──▶ idle      (the commands are done)
 `busy` means that the turn is over, but something it started is still running
 in the session's tmux pane: a dev server, a long build, a `sleep`.
 
-- **You can use it as usual.** Send input, archive or kill it, exactly as at
-  `idle`. Archiving and killing close the window, so don't count on the
-  commands surviving that.
+- **You can use it as usual.** Send input, interrupt, archive or kill it,
+  exactly as at `idle`. Archiving and killing close the window, so don't count
+  on the commands surviving that.
 - **It isn't swept.** The idle timer doesn't run, so the sweeper can't close
   the window under the commands. Orchestron looks again every 60 s; once they
   are done the session goes to `idle`, and the idle timer starts from there.
+- **Claude may go on by itself** when a command is done, and start the next
+  one. The session stays `busy` through such a turn. One that already went to
+  `idle` is looked at every 60 s as well, and once more before it is put to
+  sleep, and goes back to `busy` when something runs in it.
 - **After 24 h it goes to `idle` anyway**, so a forgotten process can't hold
   the window forever. From there it sleeps like any other session, which does
   end the process. To let one run for longer, turn on
