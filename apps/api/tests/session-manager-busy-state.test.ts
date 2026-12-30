@@ -278,3 +278,156 @@ describe('resumeIdleSweepers arms busy pollers', () => {
     ;(mgr as any).clearBusyPoller(id)
   })
 })
+
+// ── background commands nobody would have looked for ──────────────────────────
+
+describe('commands that run on under an idle session', () => {
+  const id = 'aaaaaaaa-1111-0000-0000-000000000001'
+  const record = () => JSON.parse(fs.readFileSync(path.join(tmpDir, 'sessions', `${id}.json`), 'utf8')) as SessionMetadata
+  type Inner = {
+    _doBusyPollTick(id: string, tmuxName: string, since: number): Promise<void>
+    sweepIdlePanes(): Promise<void>
+    idlePaneSweep: NodeJS.Timeout
+  }
+  /** `running`: whether the pane has background commands. */
+  function setup(over: Partial<SessionMetadata>, running: () => boolean, adapterOver?: Partial<AgentAdapter>, extra?: Parameters<typeof makeManager>[1]) {
+    const jsonlPath = path.join(tmpDir, 't.jsonl')
+    fs.writeFileSync(jsonlPath, '')
+    const adapter = makeAdapter(adapterOver)
+    const mgr = makeManager(adapter, extra)
+    seedSession(id, { jsonlPath, ...over })
+    vi.spyOn(mgr, 'probePaneDescendants').mockImplementation(async () => {
+      const hasBg = running()
+      await new Promise((r) => setTimeout(r, 200))
+      return { hasBg, samples: [] }
+    })
+    return { mgr, adapter, inner: mgr as unknown as Inner, jsonlPath }
+  }
+
+  describe('when the web page has the transcript read at the end of the turn', () => {
+    it('is busy all the same', async () => {
+      const { mgr, adapter, jsonlPath } = setup({ status: 'idle' }, () => true)
+      vi.mocked(adapter.sendPrompt).mockImplementation(async () => fs.appendFileSync(jsonlPath, '{"type":"system","subtype":"turn_duration"}\n'))
+      await mgr.sendInput(id, 'hi')
+      const seen = new Set<string>()
+      for (let i = 0; i < 10; i++) {
+        await mgr.reconcileTurnEnd(id, 'ok')
+        await new Promise((r) => setTimeout(r, 60))
+        seen.add(record().status)
+      }
+      expect([...seen]).toEqual(['running', 'busy'])
+    })
+
+    it('is busy too when nobody follows the turn any more', async () => {
+      const { mgr } = setup({ status: 'running' }, () => true)
+      await Promise.all([mgr.reconcileTurnEnd(id, 'ok'), mgr.reconcileTurnEnd(id, 'ok')])
+      expect(record().status).toBe('busy')
+    })
+
+    it('still asks for the person when the turn ended on a question', async () => {
+      const { mgr } = setup({ status: 'idle' }, () => true)
+      await mgr.sendInput(id, 'hi')
+      await mgr.reconcileTurnEnd(id, 'Which one do you want?')
+      await vi.waitFor(() => expect(record().status).toBe('needs_input'))
+    })
+
+    it('does not end a turn that has yet to reach the transcript', async () => {
+      const { mgr } = setup({ status: 'idle' }, () => false, { atWork: async () => true })
+      await mgr.sendInput(id, 'hi')
+      await mgr.reconcileTurnEnd(id, 'the answer before')
+      await new Promise((r) => setTimeout(r, 500))
+      expect(record().status).toBe('running')
+    })
+
+    it('leaves a Codex turn as it was: it goes straight to idle', async () => {
+      const { mgr } = setup({ status: 'running', agentType: 'codex' }, () => true)
+      await mgr.reconcileTurnEnd(id, 'ok')
+      expect(record().status).toBe('idle')
+    })
+  })
+
+  it('stays busy between two commands, while the agent goes on by itself', async () => {
+    let atWork = true
+    const { inner } = setup({ status: 'busy' }, () => false, { atWork: async () => atWork })
+    await inner._doBusyPollTick(id, 'mock-session', Date.now())
+    expect(record().status).toBe('busy')
+    atWork = false
+    await inner._doBusyPollTick(id, 'mock-session', Date.now())
+    expect(record().status).toBe('idle')
+  })
+
+  it('goes back to busy when one is found later', async () => {
+    let running = false
+    const { inner } = setup({ status: 'idle' }, () => running)
+    await inner.sweepIdlePanes()
+    expect(record().status).toBe('idle')
+    running = true
+    await inner.sweepIdlePanes()
+    expect(record()).toMatchObject({ status: 'busy', idleSince: null })
+  })
+
+  it('looks for that every so often, also with the idle timer off', async () => {
+    const { mgr, inner } = setup({ status: 'idle' }, () => true, undefined, { busyPollMs: 100, idleTimeoutMs: 0 })
+    await mgr.resumeIdleSweepers()
+    await vi.waitFor(() => expect(record().status).toBe('busy'))
+    clearInterval(inner.idlePaneSweep)
+    await mgr.transition(id, 'killed')
+  })
+
+  it.each([
+    ['needs_input', {}], ['idle', { agentType: 'codex' }], ['idle', { useTmux: false }],
+  ] as const)('leaves %s %j alone', async (status, over) => {
+    const { inner } = setup({ status, ...over }, () => true)
+    await inner.sweepIdlePanes()
+    expect(record().status).toBe(status)
+  })
+
+  it('leaves a prompt that came in during the look alone', async () => {
+    const { mgr, inner } = setup({ status: 'idle' }, () => true)
+    const sweep = inner.sweepIdlePanes()
+    await mgr.transition(id, 'running')
+    await sweep
+    expect(record().status).toBe('running')
+  })
+
+  it.each([
+    ['a command runs', true, false], ['the agent is at work', false, true],
+  ])('is not put to sleep while %s', async (_, running, atWork) => {
+    const { mgr, adapter } = setup({ status: 'idle' }, () => running, { atWork: async () => atWork })
+    await mgr.warmShutdown(id)
+    expect(adapter.kill).not.toHaveBeenCalled()
+    expect(record().status).toBe('busy')
+  })
+
+  it('is not put to sleep when a prompt comes in during the look', async () => {
+    const { mgr, adapter } = setup({ status: 'idle' }, () => false)
+    const sleep = mgr.warmShutdown(id)
+    await mgr.transition(id, 'running')
+    await sleep
+    expect(adapter.kill).not.toHaveBeenCalled()
+    expect(record().status).toBe('running')
+  })
+
+  it('may sleep once it was busy for too long, until the next prompt', async () => {
+    const { mgr, adapter, inner } = setup({ status: 'busy' }, () => true, undefined, { busyMaxAgeMs: 1_000 })
+    await inner._doBusyPollTick(id, 'mock-session', Date.now() - 2_000)
+    await inner.sweepIdlePanes()
+    expect(record().status).toBe('idle')
+    await mgr.transition(id, 'running')
+    await mgr.transition(id, 'idle')
+    await inner.sweepIdlePanes()
+    expect(record().status).toBe('busy')
+    await inner._doBusyPollTick(id, 'mock-session', Date.now() - 2_000)
+    await mgr.warmShutdown(id)
+    expect(adapter.kill).toHaveBeenCalled()
+    expect(record().status).toBe('sleeping')
+  })
+
+  it('can be interrupted, since the agent may have gone on by itself', async () => {
+    const interrupt = vi.fn().mockResolvedValue(false)
+    const { mgr } = setup({ status: 'busy' }, () => true, { atWork: async () => true, interrupt })
+    await mgr.interrupt(id)
+    expect(interrupt).toHaveBeenCalled()
+    expect(record().status).toBe('busy')
+  })
+})
