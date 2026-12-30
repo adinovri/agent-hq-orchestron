@@ -73,6 +73,13 @@ function inputText(pane: string): string | null {
   return top === undefined || bottom === undefined ? null : squash(lines.slice(top + 1, bottom).join('')).replace(/^❯/, '')
 }
 
+/** The prompts in the conversation on screen: a line that starts with `❯`, and
+ *  the indented ones below it. */
+function shownPrompts(pane: string): string[] {
+  const input = pane.search(/^─{3}.*\n[❯!]/m)
+  return (input < 0 ? pane : pane.slice(0, input)).match(/^❯.*(?:\n(?: .*)?$)*/gm)?.map((p) => p.slice(1)) ?? []
+}
+
 /** How the input line shows part of a long prompt. */
 const FOLDED_RE = /\[Pastedtext#\d+(?:\+\d+lines)?\]/g
 
@@ -727,7 +734,7 @@ export class ClaudeAdapter implements AgentAdapter {
    *  text into one line. */
   private readonly typing = new Map<string, Promise<unknown>>()
   /** The last few prompts typed per pane. Claude's transcript only has them
-   *  once its prompt hooks are done. */
+   *  once its prompt hooks are done, and long ones don't fit on the screen. */
   private readonly typed = new Map<string, string[]>()
 
   private whileTyping<T>(pane: string, fn: () => Promise<T>): Promise<T> {
@@ -776,19 +783,31 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   async atWork(handle: TmuxHandle): Promise<boolean> {
-    // The line that says so turns and counts. Its words change all the time,
-    // and what it says about Esc is cut off in a narrow pane.
-    const before = await tmux.capturePane(handle.tmuxName)
-    await new Promise((r) => setTimeout(r, 1_500))
-    return await tmux.capturePane(handle.tmuxName) !== before
+    // The line that says so turns, in about a second and a half, so look a few
+    // times in between. Its words change all the time, and what the footer says
+    // about Esc is cut off in a narrow pane. Below the input line, someone's
+    // own status line may have a clock.
+    const look = async () => {
+      const pane = await tmux.capturePane(handle.tmuxName)
+      const input = pane.search(/^─{3}.*\n[❯!]/m)
+      return input < 0 ? { rest: pane, says: false } : { rest: pane.slice(0, input), says: /esc to interrupt/.test(pane.slice(input)) }
+    }
+    const before = await look()
+    for (let i = 0; i < 8 && !before.says; i++) {
+      await pause(190)
+      if ((await look()).rest !== before.rest) return true
+    }
+    return before.says
   }
 
-  async interrupt(handle: TmuxHandle, prompt: string | null, goesOn: boolean): Promise<void> {
-    await this.whileTyping(handle.tmuxName, async () => {
-      const prompts = [...this.typed.get(handle.tmuxName) ?? [], ...prompt ? [prompt] : []]
+  async interrupt(handle: TmuxHandle, prompt: string | null, queued: boolean): Promise<boolean> {
+    return this.whileTyping(handle.tmuxName, async () => {
       const look = () => tmux.capturePane(handle.tmuxName)
       const pane = await look()
+      // One that was not typed by us is on screen, or else in the transcript.
+      const prompts = [...this.typed.get(handle.tmuxName) ?? [], ...shownPrompts(pane), ...prompt ? [prompt] : []]
       const before = inputText(pane)
+      const goesOn = queued || before === 'Pressuptoeditqueuedmessages'
       await tmux.sendKeys(handle.tmuxName, 'Escape')
 
       // Before it has written anything, Claude takes the prompt back and puts
@@ -825,8 +844,9 @@ export class ClaudeAdapter implements AgentAdapter {
           await tmux.sendKeys(handle.tmuxName, 'Escape')
         }
         now = await within(3_000, (text) => inputText(text) !== last, 3_000)
-        if (now === last && i >= 2) return
+        if (now === last && i >= 2) break
       }
+      return goesOn
     })
   }
 

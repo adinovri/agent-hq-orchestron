@@ -153,7 +153,7 @@ describe('claudeAdapter — tmux delegation', () => {
       ['one that does not fit', 'a\nb\nc', `─── ↑ 1 more ${rule}\n  b\n  c\n${rule}\n  custom line`],
       ['one that a low pane cuts off', 'a\nb\nc', `${rule}\n● ok\n─── ↑ 1 more ${rule}\n  b`],
     ])('clears the line when Claude puts back %s', async (_, prompt, putBack) => {
-      pane(hint, putBack, line(''), 2)
+      pane(line(''), putBack, line(''), 2)
       await claudeAdapter.interrupt(at, prompt, false)
       expect(presses).toEqual(['Escape', 'Escape', 'Escape'])
     })
@@ -166,6 +166,19 @@ describe('claudeAdapter — tmux delegation', () => {
       expect(presses).toEqual(['Escape', 'Escape', 'Escape'])
     }, 10_000)
 
+    it('knows a prompt that someone else typed from the screen', async () => {
+      const above = '● ok\n❯ typed by\n\n  hand\n✶ Musing… (running UserPromptSubmit hook · 0s)'
+      pane(line('', above), line('typed by\n\n  hand'), line(''), 2)
+      expect(await claudeAdapter.interrupt(at, null, false)).toBe(false)
+      expect(presses).toEqual(['Escape', 'Escape', 'Escape'])
+    })
+
+    it('sees that there is one in the queue', async () => {
+      pane(hint, line('slow one'))
+      expect(await claudeAdapter.interrupt(at, 'slow one', false)).toBe(true)
+      expect(presses).toEqual(['Escape', '7 back'])
+    })
+
     it('takes only the prompt off when there is something before it', async () => {
       pane(line('my draft'), line('my draft\n  slow one'), line('my draft'))
       await claudeAdapter.interrupt(at, 'slow one', false)
@@ -173,8 +186,8 @@ describe('claudeAdapter — tmux delegation', () => {
     })
 
     it('does not press Esc again when the next turn has begun', async () => {
-      pane(hint, line('slow one'))
-      await claudeAdapter.interrupt(at, 'slow one', true)
+      pane(line(''), line('slow one'))
+      expect(await claudeAdapter.interrupt(at, 'slow one', true)).toBe(true)
       expect(presses).toEqual(['Escape', '7 back'])
     })
 
@@ -203,6 +216,28 @@ describe('claudeAdapter — tmux delegation', () => {
       vi.mocked(tmuxMock.sendKeys).mockReset().mockResolvedValue(undefined)
       vi.mocked(tmuxMock.backspace).mockReset().mockResolvedValue(undefined)
       capture.mockReset().mockResolvedValue('❯')
+    })
+  })
+
+  describe('atWork', () => {
+    const at2 = (above: string, below = 'custom line') => `${above}\n${rule}\n❯ \n${rule}\n  ${below}`
+    afterEach(() => { capture.mockReset().mockResolvedValue('❯') })
+
+    it('sees the working line turn, however rarely', async () => {
+      let looks = 0
+      capture.mockImplementation(async () => at2(++looks === 6 ? '✻ Musing…' : '✶ Musing…'))
+      expect(await claudeAdapter.atWork(at)).toBe(true)
+    })
+
+    it('takes the footer at its word', async () => {
+      capture.mockResolvedValue(at2('● ok', 'auto mode on · esc to interrupt'))
+      expect(await claudeAdapter.atWork(at)).toBe(true)
+    })
+
+    it('is not fooled by a clock in the status line, or by words on screen', async () => {
+      let looks = 0
+      capture.mockImplementation(async () => at2('● press esc to interrupt', `12:00:0${++looks}`))
+      expect(await claudeAdapter.atWork(at)).toBe(false)
     })
   })
 
